@@ -68,6 +68,7 @@ python -m pytest -n auto tests
 ```
 
 `gsd-cli tui [--phase PHASE]` follows cross-AI reviewers live during `/gsd-review` and reopens past runs of a phase. It is read-only and needs the `tui` extra: `pipx install 'gsd-workflow-cli[tui]'`.
+In the reader, `l` switches a finished reviewer's tab between its report and its session log (Claude Code keeps logs for 30 days; Codex reviews have none).
 
 The [machine-readable output guide](docs/json-output.md) describes version-two envelopes. Private launch records live in `$XDG_STATE_HOME/gsd-cli/launches.jsonl` (normally `~/.local/state/gsd-cli/launches.jsonl`). The [performance/cost audit](docs/nodes/2026-11-10-gsd-performance-cost-audit.md) records the rationale behind earlier routing choices.
 

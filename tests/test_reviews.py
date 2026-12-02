@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from review_fixtures import (add_opencode_session, claude_review_log, opencode_db_fixture, temp_run)
+from review_fixtures import (add_opencode_session, add_part, claude_review_log, opencode_db_fixture, temp_run)
 from gsd_cli import reviews
 
 NOW = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
@@ -382,6 +382,8 @@ class PastRunTests(unittest.TestCase):
             (self.phase / f"{plan}-PLAN.md").write_text("plan", encoding="utf-8")
         live = reviews.scan_live(self.project, datetime.now(timezone.utc))[0]
         live.reviewers[0].model = "claude-fable-5-2"
+        known = live.reviewers[0].candidate = reviews.Candidate(
+            "claude", "c1", "claude-fable-5-2", NOW, NOW, "digest", self.tmp / "c1.jsonl")
         shutil.rmtree(run)
         self.assertEqual(reviews.refresh(live, self.project).kind, "stale")
         self.diagnostics("20261104T095452Z", "abc123", **{"gsd-review-fable-review.md": "# ok"})
@@ -389,6 +391,7 @@ class PastRunTests(unittest.TestCase):
         self.assertEqual((again.kind, again.key), ("past", "gsd-review-abc123"))
         fable = again.reviewers[0]
         self.assertEqual((fable.model, fable.cli), ("claude-fable-5-2", "claude"))
+        self.assertEqual((fable.candidate, fable.log_verified), (known, True))
 
     def test_live_run_gets_newer_reviews_md_only(self):
         run = temp_run(self.tmp, "live1", prompt=PROMPT, plan_ids=PLANS)
@@ -450,6 +453,116 @@ class PastRunTests(unittest.TestCase):
         reviews.past_runs(self.project, "06.47")
         with mock.patch.object(reviews, "frontmatter", side_effect=AssertionError):
             reviews.past_runs(self.project, "06.47")
+
+
+GROK = {"id": "x-ai/grok-4.7", "providerID": "openrouter"}
+GEMINI = {"id": "google/gemini-3", "providerID": "openrouter"}
+
+
+def at(hour, minute):
+    return datetime(2026, 11, 4, hour, minute, tzinfo=timezone.utc)
+
+
+class PastLogTests(unittest.TestCase):
+    """Matching a past run's reviewers to their session logs by time window and model."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.home, self.tmp, self.data = base / "home", base / "tmp", base / "data"
+        self.project = base / "project"
+        self.phase = self.project / ".planning" / "phases" / "06.47-thing"
+        for folder in (self.home, self.tmp, self.data, self.phase):
+            folder.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        env = {"HOME": str(self.home), "TMPDIR": str(self.tmp), "XDG_DATA_HOME": str(self.data)}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        instances = {**INSTANCES, "astra-review": {"cli": "codex", "model": "gpt-5.5"}}
+        (self.project / ".planning" / "config.json").write_text(json.dumps(
+            {"review": {"reviewer_instances": instances,
+                        "default_reviewers": DEFAULTS + ["astra-review"]}}), encoding="utf-8")
+        db = self.data / "opencode" / "opencode.db"
+        db.parent.mkdir(parents=True)
+        self.conn = opencode_db_fixture(db)
+        self.addCleanup(self.conn.close)
+
+    def past(self, stamp, suffix, reports, models=None):
+        folder = self.phase / ".review-diagnostics" / f"{stamp}-gsd-review-{suffix}"
+        folder.mkdir(parents=True)
+        for name, text in reports.items():
+            (folder / f"gsd-review-{name}.md").write_text(text, encoding="utf-8")
+        for name, model in (models or {}).items():
+            (folder / f"gsd-review-lane-result-{name}.json").write_text(
+                json.dumps({**OK, "model": {"value": model, "source": "pinned"}}), encoding="utf-8")
+        return folder
+
+    def claude(self, session, start, text):
+        claude_review_log(self.home, self.project, session, start, "claude-fable-5-2", PROMPT,
+                          [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": text}])
+
+    def opencode(self, sid, model, start, texts):
+        add_opencode_session(self.conn, sid, self.project, model, millis(start), PROMPT)
+        for index, text in enumerate(texts, 1):
+            add_part(self.conn, sid, f"{sid}-m", f"{sid}-p{index}", {"type": "text", "text": text},
+                     millis(start) + index * 1000)
+
+    def runs(self):
+        return {run.key: run for run in reviews.past_runs(self.project, "06.47")}
+
+    def match(self, run, previous=None):
+        return {r.name: r for r in reviews.match_past_logs(self.project, run, previous).reviewers}
+
+    def test_past_run_matches_single_session_per_reviewer(self):
+        models = {"fable-review": "claude-fable-5-2 (reasoning=high)",
+                  "grok-review": "openrouter/x-ai/grok-4.7 (reasoning=high)",
+                  "gemini-review": "openrouter/google/gemini-3"}
+        reports = {"fable-review": "# Fable\n\nNew finding.", "grok-review": "# Grok\n\nNew grok.",
+                   "gemini-review": "# Gemini\n\nNew gemini."}
+        self.past("20261104T094200Z", "old", {k: v.replace("New", "Old") for k, v in reports.items()}, models)
+        self.past("20261104T095400Z", "new", reports, models)
+        self.claude("c-new", at(9, 49), "Let me look.\n\n# Fable\n\nNew finding.")
+        self.claude("c-old", at(9, 29), "# Fable\n\nOld finding.")
+        self.opencode("g-new", GROK, at(9, 49), ["# Grok\n\n", "New grok."])
+        self.opencode("m-new", GEMINI, at(9, 49), ["# Gemini\n\nNew gemini."])
+        self.opencode("g-old", GROK, at(9, 29), ["# Grok\n\nOld grok."])
+        self.opencode("m-old", GEMINI, at(9, 29), ["# Gemini\n\nOld gemini."])
+        runs = self.runs()
+        new = self.match(runs["gsd-review-new"], at(9, 42))
+        self.assertEqual({n: r.candidate.session_id for n, r in new.items()},
+                         {"fable-review": "c-new", "grok-review": "g-new", "gemini-review": "m-new"})
+        self.assertTrue(all(r.log_verified is True for r in new.values()))
+        old = self.match(runs["gsd-review-old"])
+        self.assertEqual({n: r.candidate.session_id for n, r in old.items()},
+                         {"fable-review": "c-old", "grok-review": "g-old", "gemini-review": "m-old"})
+        self.assertEqual(reviews.previous_stamp(runs["gsd-review-new"]), at(9, 42))
+        self.assertIsNone(reviews.previous_stamp(runs["gsd-review-old"]))
+
+    def test_retry_picks_session_containing_report(self):
+        self.past("20261104T095400Z", "new", {"gemini-review": "# Gemini\n\nThe   real\nreport."},
+                  {"gemini-review": "openrouter/google/gemini-3"})
+        self.opencode("first", GEMINI, at(9, 45), ["# Gemini\n\nThe real report."])
+        self.opencode("retry", GEMINI, at(9, 50), ["Something else entirely."])
+        gemini = self.match(self.runs()["gsd-review-new"])["gemini-review"]
+        self.assertEqual((gemini.candidate.session_id, gemini.log_verified), ("first", True))
+
+    def test_no_containing_session_takes_newest_unverified(self):
+        self.past("20261104T095400Z", "new", {"gemini-review": "# Gemini\n\nNot in any log."},
+                  {"gemini-review": "openrouter/google/gemini-3"})
+        self.opencode("first", GEMINI, at(9, 45), ["One."])
+        self.opencode("retry", GEMINI, at(9, 50), ["Two."])
+        gemini = self.match(self.runs()["gsd-review-new"])["gemini-review"]
+        self.assertEqual((gemini.candidate.session_id, gemini.log_verified), ("retry", False))
+
+    def test_codex_and_missing_logs_have_no_candidate(self):
+        self.past("20261104T095400Z", "new", {"astra-review": "# Astra", "fable-review": "# Fable"})
+        self.opencode("grok", GROK, at(9, 50), ["# Astra"])
+        matched = self.match(self.runs()["gsd-review-new"])
+        for name in ("astra-review", "fable-review"):
+            self.assertIsNone(matched[name].candidate)
+            self.assertIsNone(matched[name].log_verified)
 
 
 if __name__ == "__main__":

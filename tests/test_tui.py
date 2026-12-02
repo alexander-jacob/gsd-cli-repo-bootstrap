@@ -247,6 +247,64 @@ class ReviewAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await self.wait_for(pilot, lambda: isinstance(app.screen, tui.PickerScreen))
 
+    def past_log(self, session, minute, text):
+        start = datetime(2026, 11, 4, 9, minute, tzinfo=timezone.utc)
+        return claude_review_log(self.home, self.project, session, start, "claude-fable-5-2", PROMPT,
+                                 [{"type": "thinking", "thinking": "log reasoning"},
+                                  {"type": "text", "text": text}])
+
+    async def test_l_toggles_report_and_log_on_past_run(self):
+        report = "# Fable report\n\nAll good."
+        self.diagnostics(**{"gsd-review-fable-review.md": report})
+        self.past_log("c1", 49, "Reading the plans first.\n\n" + report)
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await self.wait_for(pilot, lambda: reader.markdown_source == report)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: "Reading the plans first." in reader.markdown_source)
+            self.assertNotIn("Log matched by time", reader.markdown_source)
+            self.assertNotIn("log reasoning", reader.markdown_source)
+            await pilot.press("r")
+            await self.wait_for(pilot, lambda: "log reasoning" in reader.markdown_source)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: reader.markdown_source == report)
+
+    async def test_l_without_log_shows_note(self):
+        self.diagnostics(**{"gsd-review-fable-review.md": "# Fable report"})
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: reader.markdown_source == (
+                "No session log found for fable-review. Claude Code keeps session logs for 30 days; "
+                "Codex reviews have none."))
+
+    async def test_unverified_log_shows_note(self):
+        self.diagnostics(**{"gsd-review-fable-review.md": "# Fable report"})
+        self.past_log("c1", 45, "First attempt.")
+        self.past_log("c2", 50, "Second attempt.")
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: "Second attempt." in reader.markdown_source)
+            self.assertTrue(reader.markdown_source.startswith(
+                "Log matched by time and model; not verified against the report."))
+
+    async def test_l_on_done_live_reviewer_shows_stream(self):
+        self.review_config(["fable-review"])
+        self.live_run(reports={"fable-review": "# Live report"})
+        self.claude_log([{"type": "text", "text": "Live log text"}])
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await self.wait_for(pilot, lambda: reader.markdown_source == "# Live report")
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: "Live log text" in reader.markdown_source)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: reader.markdown_source == "# Live report")
+
     async def test_reader_switches_to_diagnostics_when_temp_run_disappears(self):
         run = self.live_run("abc123")
         app = self.app()

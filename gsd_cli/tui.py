@@ -26,6 +26,8 @@ GLYPHS = {"waiting": "·", "running": "▸", "stalled": "‖", "done": "✓", "f
 KIND_LABELS = {"live": "live", "stale": "not cleaned up", "past": "past"}
 MODEL_SUFFIX = re.compile(r"\s*\([^()]*\)\s*$")
 REFRESH_FAILED = " · refresh failed, retrying"
+NO_LOG = "No session log found for {name}. Claude Code keeps session logs for 30 days; Codex reviews have none."
+UNVERIFIED = "Log matched by time and model; not verified against the report."
 
 
 def short_model(value: str | None) -> str:
@@ -196,6 +198,7 @@ class ReaderScreen(Screen):
         Binding("left", "tab(-1)", "Tab", key_display="←/→", priority=True),
         Binding("right", "tab(1)", "Tab", show=False, priority=True),
         Binding("r", "reasoning", "Reasoning/tools"),
+        Binding("l", "log", "log/report"),
         Binding("f", "follow", "Follow"),
     ]
 
@@ -204,6 +207,7 @@ class ReaderScreen(Screen):
         self.run = run
         self.selected: str | None = None
         self.show_reasoning = False
+        self.log_tabs: set[str] = set()  # tabs showing the session log instead of the report
         self.follow = True
         self.loaded = False
         self.markdown_source = ""
@@ -215,6 +219,7 @@ class ReaderScreen(Screen):
         self._pending = False
         self._pending_refresh = False
         self._closed = False
+        self._matched: dict[str, reviews.ReviewRun] = {}  # past runs with matched logs (worker thread)
 
     @staticmethod
     def heading(run: reviews.ReviewRun) -> str:
@@ -313,33 +318,43 @@ class ReaderScreen(Screen):
             while self._pending and not self._closed:
                 refresh, self._pending, self._pending_refresh = self._pending_refresh, False, False
                 selected, reasoning = self.selected, self.show_reasoning
+                log = selected in self.log_tabs
                 try:
-                    run, source = await self.app.blocking(self.load, self.run, selected, reasoning, refresh)
+                    run, source = await self.app.blocking(self.load, self.run, selected, reasoning, log,
+                                                          refresh)
                 except Exception:  # keep the last view; the next tick retries
                     if not self._closed:
                         self.set_title(self.heading(self.run) + REFRESH_FAILED)
                     return
                 if self._closed:
                     return
-                await self.apply(run, selected, reasoning, source)
+                await self.apply(run, selected, reasoning, log, source)
         finally:
             self._busy = False
 
-    def load(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool,
+    def load(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool, log: bool,
              refresh: bool) -> tuple[reviews.ReviewRun, str]:
-        """Runs on the worker thread: refresh the run, then read the selected tab."""
+        """Runs on the worker thread: refresh the run, match a past run's session logs
+        once, then read the selected tab."""
         if refresh:
             run = reviews.refresh(run, self.app.root)
-        return run, self.source(run, selected, reasoning)
+        if run.kind == "past":
+            if run.key not in self._matched:
+                self._matched[run.key] = reviews.match_past_logs(self.app.root, run, reviews.previous_stamp(run))
+            run = self._matched[run.key]
+        return run, self.source(run, selected, reasoning, log)
 
-    def source(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool) -> str:
+    def source(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool,
+               log: bool = False) -> str:
         if selected == REVIEWS_TAB:
             text = read_text(run.reviews_md) if run.reviews_md else None
             return text if text is not None else "REVIEWS.md is unavailable."
         reviewer = next((r for r in run.reviewers if r.name == selected), None)
         if reviewer is None:
             return "This run has no reviewers yet."
-        if run.kind == "past" or reviewer.state in ("done", "failed"):
+        if self.finished(run, reviewer) and log:
+            return self.log_source(run, reviewer, reasoning)
+        if self.finished(run, reviewer):
             report = read_text(reviewer.report) if reviewer.report else None
             if report is not None:
                 return report
@@ -357,6 +372,18 @@ class ReaderScreen(Screen):
         stream.poll()
         return stream_markdown(stream.blocks, reasoning) or f"{reviewer.name} has started; no text yet."
 
+    @staticmethod
+    def finished(run: reviews.ReviewRun, reviewer: reviews.Reviewer) -> bool:
+        return run.kind == "past" or reviewer.state in ("done", "failed")
+
+    def log_source(self, run: reviews.ReviewRun, reviewer: reviews.Reviewer, reasoning: bool) -> str:
+        if reviewer.candidate is None:
+            return NO_LOG.format(name=reviewer.name)
+        stream = self.stream_for(run, reviewer)
+        stream.poll()
+        text = stream_markdown(stream.blocks, reasoning) or f"The session log of {reviewer.name} has no text."
+        return f"{UNVERIFIED}\n\n{text}" if reviewer.log_verified is False else text
+
     def stream_for(self, run: reviews.ReviewRun, reviewer: reviews.Reviewer):
         candidate = reviewer.candidate
         key = (run.key, reviewer.name)
@@ -372,15 +399,15 @@ class ReaderScreen(Screen):
         self.streams[key] = (candidate.session_id, stream)
         return stream
 
-    async def apply(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool,
+    async def apply(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool, log: bool,
                     source: str) -> None:
         self.run = run
         self.set_title(self.heading(run))
         await self.sync_tabs()
-        if selected != self.selected or reasoning != self.show_reasoning:
+        if selected != self.selected or reasoning != self.show_reasoning or log != (selected in self.log_tabs):
             self.schedule(refresh=False)  # the view changed while loading; read it again
             return
-        streaming = source != CODEX_COPY and self.run.kind != "past" and selected != REVIEWS_TAB
+        streaming = log or (source != CODEX_COPY and self.run.kind != "past" and selected != REVIEWS_TAB)
         markdown = self.query_one("#document", Markdown)
         markdown.set_class(streaming, "stream")
         if source != self.markdown_source or not self.loaded:
@@ -408,6 +435,15 @@ class ReaderScreen(Screen):
 
     def action_reasoning(self) -> None:
         self.show_reasoning = not self.show_reasoning
+        self.schedule(refresh=False)
+
+    def action_log(self) -> None:
+        """Switch a finished reviewer's tab between its report and its session log."""
+        reviewer = next((r for r in self.run.reviewers if r.name == self.selected), None)
+        if reviewer is None or not self.finished(self.run, reviewer):
+            return
+        self.log_tabs ^= {reviewer.name}
+        self.follow = True
         self.schedule(refresh=False)
 
     def action_follow(self) -> None:

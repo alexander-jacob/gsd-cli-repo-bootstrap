@@ -4,12 +4,13 @@ import glob
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import config
-from .review_streams import Candidate, claude_candidates, opencode_candidates, prompt_digest
+from .review_streams import (Candidate, ClaudeStream, OpencodeStream, claude_candidates, opencode_candidates,
+                             prompt_digest)
 
 STALL = timedelta(minutes=10)
 IN_PROGRESS = timedelta(minutes=60)
@@ -27,6 +28,9 @@ class Reviewer:
     report: Path | None
     error: Path | None
     candidate: Candidate | None = None
+    # None: no log; True: the only candidate or its text holds the report; False: the
+    # newest of several candidates, none of which holds the report.
+    log_verified: bool | None = None
 
 
 @dataclass
@@ -515,6 +519,80 @@ def refresh(run: ReviewRun, root: Path, now: datetime | None = None) -> ReviewRu
                 if before is not None:
                     reviewer.model = reviewer.model or before.model
                     reviewer.cli = reviewer.cli or before.cli
+                    if before.candidate is not None:  # matched by prompt digest: certain
+                        reviewer.candidate, reviewer.log_verified = before.candidate, True
             return past
     run.kind = "stale"
     return run
+
+
+PAST_LOG_LOOKBACK = timedelta(hours=2)
+
+
+def previous_stamp(run: ReviewRun) -> datetime | None:
+    """The stamp of the newest past run of the same phase that is older than `run`."""
+    try:
+        stamps = [stamp_time(e.name) for e in run.directory.parent.iterdir()]
+    except OSError:
+        return None
+    older = [s for s in stamps if s is not None and s < run.started]
+    return max(older) if older else None
+
+
+def stream_text(stream: ClaudeStream | OpencodeStream) -> str:
+    """The assistant text blocks a stream has read so far."""
+    return "\n\n".join(block.text for block in stream.blocks if block.kind == "text")
+
+
+def squeezed(text: str) -> str:
+    return "".join(text.split())
+
+
+def holds_report(candidate: Candidate, report: str) -> bool:
+    """Whether the session's assistant text contains the report, ignoring whitespace."""
+    if candidate.cli == "opencode":
+        stream = OpencodeStream(candidate.source, candidate.session_id)
+        try:
+            stream.poll()
+        finally:
+            stream.close()
+    else:
+        stream = ClaudeStream(candidate.source)
+        stream.poll()
+    return report in squeezed(stream_text(stream))
+
+
+def pick_log(reviewer: Reviewer, candidates: list[Candidate]) -> tuple[Candidate | None, bool | None]:
+    mine = sorted((c for c in candidates if c.cli == reviewer.cli
+                   and (reviewer.model is None or same_model(reviewer.model, c.model))),
+                  key=lambda c: c.start)
+    if not mine:
+        return None, None
+    if len(mine) == 1:
+        return mine[0], True
+    report = None
+    if reviewer.report is not None:
+        try:
+            report = squeezed(reviewer.report.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            report = None
+    if report:
+        for candidate in reversed(mine):
+            if holds_report(candidate, report):
+                return candidate, True
+    return mine[-1], False
+
+
+def match_past_logs(root: Path, run: ReviewRun, previous: datetime | None) -> ReviewRun:
+    """A copy of a past run whose reviewers carry their session logs, matched by CLI and
+    model between the previous past run's stamp (or PAST_LOG_LOOKBACK before) and this
+    run's stamp. Reviewers that already know their session keep it."""
+    since, until = previous or run.started - PAST_LOG_LOOKBACK, run.started
+    reviewers = [replace(r) for r in run.reviewers]
+    if any(r.candidate is None and r.cli in ("claude", "opencode") for r in reviewers):
+        top = git_root(root)
+        candidates = claude_candidates(top, since, until) + opencode_candidates(top, since, None, until)
+        for reviewer in reviewers:
+            if reviewer.candidate is None and reviewer.cli in ("claude", "opencode"):
+                reviewer.candidate, reviewer.log_verified = pick_log(reviewer, candidates)
+    return replace(run, reviewers=reviewers)
