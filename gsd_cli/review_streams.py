@@ -37,30 +37,99 @@ def prompt_digest(text: str) -> str:
     lines = text.strip().splitlines()
     if lines and lines[0].strip() == "-":
         lines = lines[1:]
-    return hashlib.sha256(re.sub(r"\s+", " ", "\n".join(lines)).strip().encode("utf-8")).hexdigest()
+    return hashlib.sha256(" ".join("\n".join(lines).split()).encode("utf-8")).hexdigest()
 
 
-def claude_candidates(git_root: Path, since: datetime, until: datetime | None = None) -> list[Candidate]:
+HEAD_RECORDS = 200
+_digests: dict[str, str] = {}
+_opencode_prompts: dict[tuple, str | None] = {}
+
+
+def digest_of(prompt: str) -> str:
+    if prompt not in _digests:
+        _digests[prompt] = prompt_digest(prompt)
+    return _digests[prompt]
+_heads: dict[Path, tuple] = {}
+_parses: dict[Path, tuple[tuple[int, int], tuple[str | None, datetime]]] = {}
+
+
+def read_head(log: Path) -> tuple | None:
+    """(cwd, entrypoint, first timestamp, first user prompt) from the start of a log,
+    or None when they are not all found within the first records."""
+    if log in _heads:
+        return _heads[log]
+    cwd = entrypoint = start = prompt = None
+    try:
+        with open(log, "rb") as handle:
+            for number, raw in enumerate(handle):
+                if number >= HEAD_RECORDS:
+                    break
+                try:
+                    record = json.loads(raw.decode("utf-8", errors="replace"))
+                except ValueError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                cwd = cwd or (record["cwd"] if isinstance(record.get("cwd"), str) else None)
+                entrypoint = entrypoint or record.get("entrypoint")
+                start = start or parse_timestamp(record.get("timestamp"))
+                if prompt is None and record.get("type") == "user":
+                    prompt = prompt_text(record)
+                if None not in (cwd, entrypoint, start, prompt):
+                    break
+    except OSError:
+        return None
+    if None in (cwd, entrypoint, start, prompt):
+        return None
+    _heads[log] = (cwd, entrypoint, start, prompt)
+    return _heads[log]
+
+
+def parse_log(log: Path, stat: os.stat_result) -> tuple[str | None, datetime] | None:
+    key = (stat.st_size, stat.st_mtime_ns)
+    cached = _parses.get(log)
+    if cached and cached[0] == key:
+        return cached[1]
+    records = read_jsonl(log)
+    times = [t for t in (parse_timestamp(r.get("timestamp")) for r in records) if t]
+    if not times:
+        return None
+    model, _ = most_common([
+        r["message"].get("model") for r in records
+        if r.get("type") == "assistant" and isinstance(r.get("message"), dict)
+        and r["message"].get("model") != "<synthetic>"
+    ])
+    _parses[log] = (key, (model, times[-1]))
+    return _parses[log][1]
+
+
+def in_windows(start: datetime, windows) -> bool:
+    return windows is None or any(low <= start <= high for low, high in windows)
+
+
+def claude_candidates(git_root: Path, since: datetime, until: datetime | None = None,
+                      windows: list[tuple[datetime, datetime]] | None = None) -> list[Candidate]:
     folder = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(git_root))
     found = []
     for log in sorted(folder.glob("*.jsonl")):
-        records = read_jsonl(log)
-        if next((r["cwd"] for r in records if isinstance(r.get("cwd"), str)), None) != str(git_root):
+        try:
+            stat = log.stat()
+        except OSError:
             continue
-        if not any(r.get("entrypoint") == "sdk-cli" for r in records):
+        if datetime.fromtimestamp(stat.st_mtime, timezone.utc) < since:
+            continue  # last written before `since`, so it cannot have started after it
+        head = read_head(log)
+        if head is None:
             continue
-        prompt = next((prompt_text(r) for r in records if r.get("type") == "user"), "")
-        times = [t for t in (parse_timestamp(r.get("timestamp")) for r in records) if t]
-        if not is_review_prompt(prompt) or not times or times[0] < since \
-                or (until is not None and times[0] > until):
+        cwd, entrypoint, start, prompt = head
+        if cwd != str(git_root) or entrypoint != "sdk-cli" or not is_review_prompt(prompt) \
+                or start < since or (until is not None and start > until) \
+                or not in_windows(start, windows):
             continue
-        model, _ = most_common([
-            r["message"].get("model") for r in records
-            if r.get("type") == "assistant" and isinstance(r.get("message"), dict)
-            and r["message"].get("model") != "<synthetic>"
-        ])
-        found.append(Candidate("claude", log.stem, model, times[0], times[-1],
-                               prompt_digest(prompt), log))
+        parsed = parse_log(log, stat)
+        if parsed:
+            found.append(Candidate("claude", log.stem, parsed[0], start, parsed[1],
+                                   digest_of(prompt), log))
     return found
 
 
@@ -148,7 +217,8 @@ def open_read_only(db: Path) -> sqlite3.Connection:
 
 
 def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None,
-                        until: datetime | None = None) -> list[Candidate]:
+                        until: datetime | None = None,
+                        windows: list[tuple[datetime, datetime]] | None = None) -> list[Candidate]:
     db = db or opencode_db()
     if not db.exists():
         return []
@@ -163,12 +233,18 @@ def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None,
             "AND (? IS NULL OR time_created <= ?) ORDER BY time_created",
             (str(git_root), int(since.timestamp() * 1000), limit, limit)).fetchall()
         for sid, model, created, updated in sessions:
-            prompt = first_text(conn, sid)
             start, end = from_millis(created), from_millis(updated)
-            if prompt is None or not is_review_prompt(prompt) or start is None or end is None:
+            if start is None or end is None or not in_windows(start, windows):
                 continue
-            found.append(Candidate("opencode", sid, model_name(model), start, end,
-                                   prompt_digest(prompt), db))
+            key = (str(db), sid, created)
+            if key not in _opencode_prompts:
+                prompt = first_text(conn, sid)
+                if prompt is None:
+                    continue  # prompt not written yet; look again next time
+                _opencode_prompts[key] = prompt_digest(prompt) if is_review_prompt(prompt) else None
+            if _opencode_prompts[key] is not None:
+                found.append(Candidate("opencode", sid, model_name(model), start, end,
+                                       _opencode_prompts[key], db))
     except sqlite3.Error:
         return []
     finally:

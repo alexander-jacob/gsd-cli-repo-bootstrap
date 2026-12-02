@@ -242,3 +242,53 @@ class OpencodeStreamTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClaudeScanCostTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name) / "home"
+        self.project = Path(temp.name) / "project"
+        self.project.mkdir()
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_log_written_before_since_is_not_read(self):
+        path = claude_review_log(self.home, self.project, "old", START, "m", REVIEW)
+        os.utime(path, (START.timestamp(), START.timestamp()))
+        with mock.patch.object(review_streams, "read_head") as head, \
+                mock.patch.object(review_streams, "read_jsonl") as full:
+            found = review_streams.claude_candidates(self.project, START + timedelta(hours=1))
+        self.assertEqual(found, [])
+        head.assert_not_called()
+        full.assert_not_called()
+
+    def test_interactive_log_rejected_without_full_parse(self):
+        claude_review_log(self.home, self.project, "chat", START, "m", REVIEW, entrypoint="cli")
+        with mock.patch.object(review_streams, "read_jsonl") as full:
+            found = review_streams.claude_candidates(self.project, START - timedelta(hours=1))
+        self.assertEqual(found, [])
+        full.assert_not_called()
+
+    def test_full_parse_is_cached_until_the_log_changes(self):
+        path = claude_review_log(self.home, self.project, "s", START, "m", REVIEW)
+        since = START - timedelta(hours=1)
+        review_streams.claude_candidates(self.project, since)
+        with mock.patch.object(review_streams, "read_jsonl") as full:
+            again = review_streams.claude_candidates(self.project, since)
+            full.assert_not_called()
+        self.assertEqual(len(again), 1)
+        append_claude(path, assistant_record({}, START + timedelta(minutes=5), "m", text_block("x"), 9))
+        self.assertEqual(review_streams.claude_candidates(self.project, since)[0].updated,
+                         START + timedelta(minutes=5))
+
+    def test_logs_outside_every_window_are_not_parsed(self):
+        claude_review_log(self.home, self.project, "s", START, "m", REVIEW)
+        window = [(START + timedelta(hours=1), START + timedelta(hours=2))]
+        with mock.patch.object(review_streams, "read_jsonl") as full:
+            found = review_streams.claude_candidates(self.project, START - timedelta(hours=1),
+                                                     None, window)
+        self.assertEqual(found, [])
+        full.assert_not_called()
