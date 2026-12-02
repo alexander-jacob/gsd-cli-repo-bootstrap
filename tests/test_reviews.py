@@ -191,6 +191,28 @@ class LiveRunTests(unittest.TestCase):
         claude_review_log(self.home, other, "o1", NOW - timedelta(minutes=1), "claude-fable-5-2", PROMPT)
         self.assertEqual(self.scan(), [])
 
+    def test_run_reviewed_from_another_checkout_finds_its_sessions(self):
+        # A sibling checkout of the same repository ran the review: its sessions are
+        # logged under that checkout's directory, and the prompt digest proves the match.
+        self.run_dir()
+        other = self.project.parent / "workspace" / "project"
+        other.mkdir(parents=True)
+        claude_review_log(self.home, other, "o1", NOW - timedelta(minutes=1), "claude-fable-5-2", PROMPT,
+                          blocks=[{"type": "text", "text": "x"}])
+        self.opencode("g1", {"id": "x-ai/grok-4.7", "providerID": "openrouter"},
+                      NOW - timedelta(seconds=50), directory=other)
+        run = self.scan()[0]
+        found = {r.name: r.candidate and r.candidate.session_id for r in run.reviewers}
+        self.assertEqual(found, {"fable-review": "o1", "grok-review": "g1", "gemini-review": None})
+
+    def test_other_checkout_session_with_another_prompt_is_not_matched(self):
+        self.run_dir()
+        other = self.project.parent / "workspace" / "project"
+        other.mkdir(parents=True)
+        claude_review_log(self.home, other, "o1", NOW - timedelta(minutes=1), "claude-fable-5-2",
+                          PROMPT + "\nOther plans.", blocks=[{"type": "text", "text": "x"}])
+        self.assertIsNone(self.scan()[0].reviewers[0].candidate)
+
     def test_run_owned_by_planning_files(self):
         self.run_dir()
         self.assertEqual(len(self.scan()), 1)

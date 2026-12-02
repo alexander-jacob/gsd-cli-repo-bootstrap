@@ -132,6 +132,13 @@ The maintainer chose A.
   project root (below), or, before any reviewer has started, when its
   `.plans-manifest.md` plan IDs exist as `*-PLAN.md` in this project's phase
   directories. Unmatched runs are not listed.
+- **Sessions from other checkouts.** `/tmp` is shared by every checkout of the
+  repository, so a temp run can come from a sibling checkout (a workspace
+  clone or worktree) whose sessions are logged under that checkout's
+  directory. A temp run's reviewers are therefore matched against sessions
+  from any directory whose prompt digest equals the run's; the digest proves
+  the match. Ownership still needs a session in this checkout or this
+  project's plans, so another project's runs stay unlisted.
 - **Phase of a run**: the common prefix of the plan IDs in
   `.plans-manifest.md`; past runs take it from their phase directory.
 - **Expected reviewers** (builder-check answer, my call): the effective

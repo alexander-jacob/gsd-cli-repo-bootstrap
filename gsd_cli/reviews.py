@@ -173,18 +173,25 @@ def run_window(directory: Path) -> tuple[datetime, datetime, datetime]:
     return started, newest, newest + STALL
 
 
-def fetch_candidates(top: Path, windows: list[tuple[datetime, datetime]]) -> list[Candidate]:
-    """Candidates of both CLIs that started inside any (since, until) window."""
+def fetch_candidates(windows: list[tuple[datetime, datetime]], digests: set[str]) -> list[Candidate]:
+    """Candidates of both CLIs, from any checkout, that started inside any (since, until)
+    window with one of the temp runs' prompt digests: a sibling checkout of the same
+    repository may have run the review, and the digest proves which run it belongs to."""
     since, until = min(w[0] for w in windows), max(w[1] for w in windows)
-    return (claude_candidates(top, since, until, windows)
-            + opencode_candidates(top, since, None, until, windows))
+    return (claude_candidates(None, since, until, windows, digests)
+            + opencode_candidates(None, since, None, until, windows, digests))
+
+
+def run_digest(directory: Path) -> str:
+    """Raises OSError when the prompt cannot be read."""
+    return prompt_digest((directory / "gsd-review-prompt.md").read_text(encoding="utf-8", errors="replace"))
 
 
 def read_run(directory: Path, root: Path, review: dict | None, pool: list[Candidate],
-             now: datetime) -> ReviewRun | None:
+             now: datetime, top: Path | None = None) -> ReviewRun | None:
     """Evaluate one temp run against already fetched candidates; None when it does not
     belong to this project. Raises OSError when it cannot be read."""
-    prompt = (directory / "gsd-review-prompt.md").read_text(encoding="utf-8", errors="replace")
+    digest = run_digest(directory)
     started, newest, until = run_window(directory)
     ids = plan_ids(directory)
     phase = ids[0].rsplit("-", 1)[0] if ids else None
@@ -199,10 +206,11 @@ def read_run(directory: Path, root: Path, review: dict | None, pool: list[Candid
             name, instances.get(name, {}).get("cli"),
             lane_model(lane) or instances.get(name, {}).get("model"), "waiting",
             report if report.exists() else None, error if error.exists() else None))
-    digest, since = prompt_digest(prompt), started - START_MARGIN
+    since = started - START_MARGIN
     match_candidates(reviewers, [c for c in pool if c.digest == digest and since <= c.start <= until])
-    if not any(r.candidate for r in reviewers) and not owns_plans(root, ids):
-        return None
+    here = str(top or git_root(root))
+    if not any(r.candidate and r.candidate.cwd == here for r in reviewers) and not owns_plans(root, ids):
+        return None  # neither a session in this checkout nor this project's plans
     for reviewer in reviewers:
         reviewer.state = reviewer_state(reviewer, lanes[reviewer.name], now, pending.get(reviewer.name))
     activity = max([newest] + [r.candidate.updated for r in reviewers if r.candidate])
@@ -214,7 +222,7 @@ def read_run(directory: Path, root: Path, review: dict | None, pool: list[Candid
 
 def scan_live(root: Path, now: datetime | None = None) -> list[ReviewRun]:
     now = now or datetime.now(timezone.utc)
-    directories, windows = [], []
+    directories, windows, digests = [], [], set()
     try:
         found = sorted(temp_root().glob("gsd-review-*"))
     except OSError:
@@ -223,6 +231,7 @@ def scan_live(root: Path, now: datetime | None = None) -> list[ReviewRun]:
         try:
             if directory.is_dir() and (directory / "gsd-review-prompt.md").is_file():
                 started, _, until = run_window(directory)
+                digests.add(run_digest(directory))
                 windows.append((started - START_MARGIN, until))
                 directories.append(directory)
         except OSError:
@@ -231,11 +240,11 @@ def scan_live(root: Path, now: datetime | None = None) -> list[ReviewRun]:
         return []
     review = read_review_config(root)
     top = git_root(root)
-    pool = fetch_candidates(top, windows)
+    pool = fetch_candidates(windows, digests)
     runs = []
     for directory in directories:
         try:
-            run = read_run(directory, root, review, pool, now)
+            run = read_run(directory, root, review, pool, now, top)
         except OSError:
             continue
         if run is not None:
@@ -503,8 +512,8 @@ def refresh(run: ReviewRun, root: Path, now: datetime | None = None) -> ReviewRu
     now = now or datetime.now(timezone.utc)
     try:
         started, _, until = run_window(run.directory)
-        pool = fetch_candidates(git_root(root), [(started - START_MARGIN, until)])
-        again = read_run(run.directory, root, read_review_config(root), pool, now)
+        pool = fetch_candidates([(started - START_MARGIN, until)], {run_digest(run.directory)})
+        again = read_run(run.directory, root, read_review_config(root), pool, now, git_root(root))
     except OSError:
         again = None
     if again is not None:

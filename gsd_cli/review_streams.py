@@ -30,6 +30,7 @@ class Candidate:
     updated: datetime
     digest: str
     source: Path  # Claude: the .jsonl; opencode: the database
+    cwd: str | None = None  # the checkout the session ran in
 
 
 def prompt_digest(text: str) -> str:
@@ -120,11 +121,21 @@ def in_windows(start: datetime, windows) -> bool:
     return windows is None or any(low <= start <= high for low, high in windows)
 
 
-def claude_candidates(git_root: Path, since: datetime, until: datetime | None = None,
-                      windows: list[tuple[datetime, datetime]] | None = None) -> list[Candidate]:
-    folder = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(git_root))
+def claude_candidates(git_root: Path | None, since: datetime, until: datetime | None = None,
+                      windows: list[tuple[datetime, datetime]] | None = None,
+                      digests: set[str] | None = None) -> list[Candidate]:
+    """Review sessions run in `git_root` that started in the window; with `digests`,
+    sessions run in any directory whose prompt digest is one of them (another checkout
+    of the same repository may have run the review)."""
+    projects = Path.home() / ".claude" / "projects"
+    if digests is None:
+        logs = sorted((projects / re.sub(r"[^A-Za-z0-9]", "-", str(git_root))).glob("*.jsonl"))
+    elif digests:
+        logs = sorted(projects.glob("*/*.jsonl"))
+    else:
+        return []
     found = []
-    for log in sorted(folder.glob("*.jsonl")):
+    for log in logs:
         try:
             stat = log.stat()
         except OSError:
@@ -135,14 +146,16 @@ def claude_candidates(git_root: Path, since: datetime, until: datetime | None = 
         if head is None:
             continue
         cwd, entrypoint, start, review = head
-        if cwd != str(git_root) or entrypoint != "sdk-cli" or not review \
+        if (digests is None and cwd != str(git_root)) or entrypoint != "sdk-cli" or not review \
                 or start < since or (until is not None and start > until) \
                 or not in_windows(start, windows):
             continue
+        digest = log_digest(log)
+        if not digest or (digests is not None and digest not in digests):
+            continue
         parsed = parse_log(log, stat)
-        digest = log_digest(log) if parsed else None
-        if parsed and digest:
-            found.append(Candidate("claude", log.stem, parsed[0], start, parsed[1], digest, log))
+        if parsed:
+            found.append(Candidate("claude", log.stem, parsed[0], start, parsed[1], digest, log, cwd))
     return found
 
 
@@ -233,9 +246,14 @@ def open_read_only(db: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
 
 
-def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None,
+def opencode_candidates(git_root: Path | None, since: datetime, db: Path | None = None,
                         until: datetime | None = None,
-                        windows: list[tuple[datetime, datetime]] | None = None) -> list[Candidate]:
+                        windows: list[tuple[datetime, datetime]] | None = None,
+                        digests: set[str] | None = None) -> list[Candidate]:
+    """Root sessions run in `git_root` that started in the window; with `digests`, those
+    run in any directory whose prompt digest is one of them."""
+    if digests is not None and not digests:
+        return []
     db = db or opencode_db()
     if not db.exists():
         return []
@@ -244,12 +262,13 @@ def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None,
     try:
         conn = open_read_only(db)
         limit = None if until is None else int(until.timestamp() * 1000)
+        here = str(git_root) if digests is None else None
         sessions = conn.execute(
-            "SELECT id, model, time_created, time_updated FROM session "
-            "WHERE directory = ? AND parent_id IS NULL AND time_created >= ? "
+            "SELECT id, model, time_created, time_updated, directory FROM session "
+            "WHERE (? IS NULL OR directory = ?) AND parent_id IS NULL AND time_created >= ? "
             "AND (? IS NULL OR time_created <= ?) ORDER BY time_created",
-            (str(git_root), int(since.timestamp() * 1000), limit, limit)).fetchall()
-        for sid, model, created, updated in sessions:
+            (here, here, int(since.timestamp() * 1000), limit, limit)).fetchall()
+        for sid, model, created, updated, directory in sessions:
             start, end = from_millis(created), from_millis(updated)
             if start is None or end is None or not in_windows(start, windows):
                 continue
@@ -259,9 +278,10 @@ def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None,
                 if prompt is None:
                     continue  # prompt not written yet; look again next time
                 _opencode_prompts[key] = prompt_digest(prompt) if is_review_prompt(prompt) else None
-            if _opencode_prompts[key] is not None:
-                found.append(Candidate("opencode", sid, model_name(model), start, end,
-                                       _opencode_prompts[key], db))
+            digest = _opencode_prompts[key]
+            if digest is not None and (digests is None or digest in digests):
+                found.append(Candidate("opencode", sid, model_name(model), start, end, digest, db,
+                                       directory if isinstance(directory, str) else None))
     except sqlite3.Error:
         return []
     finally:
