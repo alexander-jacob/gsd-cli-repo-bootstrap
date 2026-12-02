@@ -238,3 +238,35 @@ Behaviour (spec, exact):
 - [ ] **Step 4: Run** `python -m pytest -n auto tests` → PASS. Then in a scratch venv with only `pip install .` run `gsd-cli tui` in a project → exits 1 with the missing-extra message; `gsd-cli status` still works.
 - [ ] **Step 5: Manual check** in a real managed project (`../django-crud-views`): `gsd-cli tui` lists past runs of the latest reviewed phase; open one, tabs show reports and `REVIEWS.md`; `q` quits. Note results in the PR.
 - [ ] **Step 6: Commit** `Add gsd-cli tui for following cross-AI reviews`.
+
+---
+
+### Task 6: Session logs for finished reviewers (`l` toggle)
+
+Spec: the 2026-12-02 addendum at the end of the design.
+
+**Files:**
+- Modify: `gsd_cli/reviews.py`, `gsd_cli/tui.py`, `README.md` (one line on `l`), `CHANGELOG.md` (extend the Unreleased entry)
+- Test: `tests/test_reviews.py`, `tests/test_tui.py`
+
+**Interfaces:**
+- Consumes: `claude_candidates`/`opencode_candidates(git_root, since, until=...)`, `ClaudeStream`, `OpencodeStream`, `past_runs`, `same_model`, `git_root`.
+- Produces:
+  - `Reviewer.log_verified: bool | None = None` (None: no log; True: single candidate or report found in its text; False: newest of several, unverified).
+  - `match_past_logs(root: Path, run: ReviewRun, previous: datetime | None) -> ReviewRun`: sets `candidate` and `log_verified` on each reviewer of a past run (window `previous` or `run.started - 2h` → `run.started`).
+  - `stream_text(stream) -> str`: assistant text blocks joined, for the containment check (whitespace-normalised comparison with the report).
+
+Exact copy:
+- `No session log found for <name>. Claude Code keeps session logs for 30 days; Codex reviews have none.`
+- `Log matched by time and model; not verified against the report.`
+
+- [ ] **Step 1: Failing tests**
+  - `test_past_run_matches_single_session_per_reviewer`: two past runs (stamps 09:42, 09:54); Claude and opencode review sessions at 09:49 → the 09:54 run's reviewers get them, `log_verified is True`; sessions at 09:29 go to the 09:42 run.
+  - `test_retry_picks_session_containing_report`: two Gemini sessions in one window; only the earlier one's text contains the report → it is chosen, verified.
+  - `test_no_containing_session_takes_newest_unverified` → `log_verified is False`.
+  - `test_codex_and_missing_logs_have_no_candidate` → `candidate is None`, `log_verified is None`.
+  - TUI: `test_l_toggles_report_and_log_on_past_run` (report text shown, `l` → log text, `l` → report); `test_l_without_log_shows_note` (exact copy); `test_unverified_log_shows_note`; `test_l_on_done_live_reviewer_shows_stream`.
+- [ ] **Step 2: Run** `python -m pytest -n auto tests/test_reviews.py tests/test_tui.py` → new tests FAIL.
+- [ ] **Step 3: Implement.** Matching runs in the TUI worker once when a past run is opened (cache per run key), never per tick. `l` is a reader binding shown in the footer as `l log/report`; per-tab view state; reasoning toggle `r` applies to the log view.
+- [ ] **Step 4: Run** the full suite → PASS (2 known environmental DiscoverTests failures aside). Measure read-only on `../django-crud-views`: `past_runs` + `match_past_logs` for phase 06.9 and 06.55 — report per-reviewer `(name, candidate start, log_verified)` and the time.
+- [ ] **Step 5: Commit** `Show finished reviewers' session logs with l`.

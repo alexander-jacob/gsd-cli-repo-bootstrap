@@ -265,3 +265,28 @@ gsd-cli / 06.47 / live
 - Whether past runs read Claude/opencode sessions for the full stream (not
   required; final reports suffice).
 - How long to cache the opencode connection and parsed JSONL between ticks.
+
+## Addendum (2026-12-02): session logs for finished reviewers
+
+The maintainer wants to read a finished reviewer's full session log, not only
+its report. Approved: the report stays the default; `l` switches the selected
+tab between report and log.
+
+- Facts: Claude Code deletes session logs after 30 days by default
+  (`cleanupPeriodDays`); opencode keeps its rows; Codex (`--ephemeral`) has none.
+  Past runs know their end (diagnostics stamp) but not their prompt, which is
+  not preserved.
+- Matching a past run: window from the previous past run's stamp (or two
+  hours before, for the oldest) to this run's stamp; per reviewer, candidates
+  of the same CLI and model (CLI only when the model is unknown). One
+  candidate: it. Several (retries): the one whose assistant text contains the
+  preserved report; none contains it: the newest, marked as unverified.
+  Matching runs once when a past run is opened, in the worker, never per tick.
+- Live and not-cleaned-up runs already know their reviewers' sessions; `l`
+  works there too for done or failed reviewers.
+- `l` with no log: "No session log found for <name>. Claude Code keeps session
+  logs for 30 days; Codex reviews have none." An unverified match shows the
+  line "Log matched by time and model; not verified against the report." above
+  the log.
+- Approaches: a separate log tab per reviewer was the alternative; rejected by
+  the maintainer in favour of one tab with a toggle.
