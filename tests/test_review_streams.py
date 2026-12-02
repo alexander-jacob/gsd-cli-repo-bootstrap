@@ -90,6 +90,31 @@ class ClaudeStreamTests(unittest.TestCase):
         self.assertEqual([b.text for b in stream.blocks], ["one", "two"])
         self.assertFalse(stream.poll())
 
+    def test_malformed_message_and_model_do_not_raise(self):
+        path = self.log("s1", blocks=[text_block("one")])
+        base = {"cwd": str(self.project), "sessionId": "s1", "entrypoint": "sdk-cli"}
+        odd_user = {**base, "type": "user", "timestamp": "2026-10-01T08:59:00Z", "message": "plain"}
+        path.write_text(json.dumps(odd_user) + "\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+        append_claude(path, {**base, "type": "assistant", "timestamp": "2026-10-01T09:00:05Z",
+                             "message": "plain"})
+        append_claude(path, {**base, "type": "assistant", "timestamp": "2026-10-01T09:00:06Z",
+                             "message": {"model": {"id": "x"}, "content": [text_block("two")]}})
+        append_claude(path, {**base, "type": "assistant", "timestamp": "2026-10-01T09:00:07Z",
+                             "message": {"model": ["y"], "content": []}})
+        found = review_streams.claude_candidates(self.project, START - timedelta(hours=1))
+        self.assertEqual([(c.session_id, c.model) for c in found], [("s1", "claude-fable-5-2")])
+        stream = review_streams.ClaudeStream(path)
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["one", "two"])
+
+    def test_rewritten_shorter_log_is_read_from_the_start(self):
+        path = self.log(blocks=[text_block("one"), text_block("two")])
+        stream = review_streams.ClaudeStream(path)
+        stream.poll()
+        self.log(blocks=[text_block("fresh")])
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["fresh"])
+
     def test_partial_line_waits_for_newline(self):
         path = self.log()
         stream = review_streams.ClaudeStream(path)
@@ -283,6 +308,12 @@ class ClaudeScanCostTests(unittest.TestCase):
         append_claude(path, assistant_record({}, START + timedelta(minutes=5), "m", text_block("x"), 9))
         self.assertEqual(review_streams.claude_candidates(self.project, since)[0].updated,
                          START + timedelta(minutes=5))
+
+    def test_head_cache_does_not_keep_prompt_text(self):
+        path = claude_review_log(self.home, self.project, "s", START, "m", REVIEW)
+        found = review_streams.claude_candidates(self.project, START - timedelta(hours=1))
+        self.assertEqual(found[0].digest, review_streams.prompt_digest(REVIEW))
+        self.assertNotIn(REVIEW, review_streams._heads[path])
 
     def test_logs_outside_every_window_are_not_parsed(self):
         claude_review_log(self.home, self.project, "s", START, "m", REVIEW)

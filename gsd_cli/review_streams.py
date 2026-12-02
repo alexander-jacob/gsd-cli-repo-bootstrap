@@ -41,23 +41,36 @@ def prompt_digest(text: str) -> str:
 
 
 HEAD_RECORDS = 200
-_digests: dict[str, str] = {}
 _opencode_prompts: dict[tuple, str | None] = {}
-
-
-def digest_of(prompt: str) -> str:
-    if prompt not in _digests:
-        _digests[prompt] = prompt_digest(prompt)
-    return _digests[prompt]
 _heads: dict[Path, tuple] = {}
+_log_digests: dict[Path, str] = {}
 _parses: dict[Path, tuple[tuple[int, int], tuple[str | None, datetime]]] = {}
 
 
 def read_head(log: Path) -> tuple | None:
-    """(cwd, entrypoint, first timestamp, first user prompt) from the start of a log,
-    or None when they are not all found within the first records."""
-    if log in _heads:
-        return _heads[log]
+    """(cwd, entrypoint, first timestamp, whether the first prompt is a review request)
+    from the start of a log, or None when they are not all found within the first records.
+    The prompt text itself (often ~200 KB) is not kept; see log_digest."""
+    if log not in _heads:
+        head = scan_head(log)
+        if head is None:
+            return None
+        _heads[log] = (*head[:3], is_review_prompt(head[3]))
+    return _heads[log]
+
+
+def log_digest(log: Path) -> str | None:
+    """prompt_digest of a log's first prompt, read again on first use and then cached."""
+    if log not in _log_digests:
+        head = scan_head(log)
+        if head is None:
+            return None
+        _log_digests[log] = prompt_digest(head[3])
+    return _log_digests[log]
+
+
+def scan_head(log: Path) -> tuple | None:
+    """(cwd, entrypoint, first timestamp, first user prompt) or None; uncached."""
     cwd = entrypoint = start = prompt = None
     try:
         with open(log, "rb") as handle:
@@ -73,7 +86,8 @@ def read_head(log: Path) -> tuple | None:
                 cwd = cwd or (record["cwd"] if isinstance(record.get("cwd"), str) else None)
                 entrypoint = entrypoint or record.get("entrypoint")
                 start = start or parse_timestamp(record.get("timestamp"))
-                if prompt is None and record.get("type") == "user":
+                if prompt is None and record.get("type") == "user" \
+                        and isinstance(record.get("message"), dict):
                     prompt = prompt_text(record)
                 if None not in (cwd, entrypoint, start, prompt):
                     break
@@ -81,8 +95,7 @@ def read_head(log: Path) -> tuple | None:
         return None
     if None in (cwd, entrypoint, start, prompt):
         return None
-    _heads[log] = (cwd, entrypoint, start, prompt)
-    return _heads[log]
+    return cwd, entrypoint, start, prompt
 
 
 def parse_log(log: Path, stat: os.stat_result) -> tuple[str | None, datetime] | None:
@@ -95,9 +108,9 @@ def parse_log(log: Path, stat: os.stat_result) -> tuple[str | None, datetime] | 
     if not times:
         return None
     model, _ = most_common([
-        r["message"].get("model") for r in records
+        r["message"]["model"] for r in records
         if r.get("type") == "assistant" and isinstance(r.get("message"), dict)
-        and r["message"].get("model") != "<synthetic>"
+        and isinstance(r["message"].get("model"), str) and r["message"]["model"] != "<synthetic>"
     ])
     _parses[log] = (key, (model, times[-1]))
     return _parses[log][1]
@@ -121,15 +134,15 @@ def claude_candidates(git_root: Path, since: datetime, until: datetime | None = 
         head = read_head(log)
         if head is None:
             continue
-        cwd, entrypoint, start, prompt = head
-        if cwd != str(git_root) or entrypoint != "sdk-cli" or not is_review_prompt(prompt) \
+        cwd, entrypoint, start, review = head
+        if cwd != str(git_root) or entrypoint != "sdk-cli" or not review \
                 or start < since or (until is not None and start > until) \
                 or not in_windows(start, windows):
             continue
         parsed = parse_log(log, stat)
-        if parsed:
-            found.append(Candidate("claude", log.stem, parsed[0], start, parsed[1],
-                                   digest_of(prompt), log))
+        digest = log_digest(log) if parsed else None
+        if parsed and digest:
+            found.append(Candidate("claude", log.stem, parsed[0], start, parsed[1], digest, log))
     return found
 
 
@@ -151,6 +164,9 @@ class ClaudeStream:
     def poll(self) -> bool:
         try:
             with open(self.path, "rb") as handle:
+                restarted = os.fstat(handle.fileno()).st_size < self.offset
+                if restarted:  # the log was replaced by a shorter one: read it afresh
+                    self.offset, self.blocks, self.updated = 0, [], None
                 handle.seek(self.offset)
                 data = handle.read()
         except OSError:
@@ -162,7 +178,7 @@ class ClaudeStream:
             self.read_line(raw, position)
             position += len(raw)
         self.offset += end
-        return len(self.blocks) > before
+        return restarted or len(self.blocks) > before
 
     def read_line(self, raw: bytes, position: int) -> None:
         try:
@@ -176,7 +192,8 @@ class ClaudeStream:
             self.updated = moment
         if record.get("type") != "assistant":
             return
-        content = (record.get("message") or {}).get("content")
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
         origin = record.get("uuid") or position
         for index, block in enumerate(content if isinstance(content, list) else []):
             if not isinstance(block, dict):
