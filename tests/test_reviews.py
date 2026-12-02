@@ -332,6 +332,67 @@ class PastRunTests(unittest.TestCase):
         fable = again.reviewers[0]
         self.assertEqual((fable.model, fable.cli), ("claude-fable-5-2", "claude"))
 
+    def test_live_run_gets_newer_reviews_md_only(self):
+        run = temp_run(self.tmp, "live1", prompt=PROMPT, plan_ids=PLANS)
+        (self.phase / "06.47-REVIEWS.md").write_text(
+            REVIEWS_MD % "2026-11-04T09:00:00+00:00", encoding="utf-8")
+        live = reviews.ReviewRun(
+            "gsd-review-live1", "live", "06.47", datetime(2026, 11, 4, 9, 30, tzinfo=timezone.utc), run, [])
+        reviews.attach_reviews_md(live, self.project)
+        self.assertIsNone(live.reviews_md)
+        live.started = datetime(2026, 11, 4, 8, 30, tzinfo=timezone.utc)
+        reviews.attach_reviews_md(live, self.project)
+        self.assertEqual(live.reviews_md.name, "06.47-REVIEWS.md")
+
+    def test_scan_drops_stale_run_already_preserved(self):
+        for plan in PLANS:
+            (self.phase / f"{plan}-PLAN.md").write_text("plan", encoding="utf-8")
+        old = datetime.now(timezone.utc) - timedelta(hours=2)
+        for suffix in ("abc123", "other1"):
+            run = temp_run(self.tmp, suffix, prompt=PROMPT, plan_ids=PLANS)
+            for path in [run, *run.iterdir()]:
+                os.utime(path, (old.timestamp(), old.timestamp()))
+        self.diagnostics("20261104T095452Z", "abc123", **{"gsd-review-fable-review.md": "# ok"})
+        listing = reviews.scan(self.project, "06.47")
+        self.assertEqual([r.key for r in listing.stale], ["gsd-review-other1"])
+        self.assertEqual([r.key for r in listing.past], ["gsd-review-abc123"])
+
+    def test_newest_stamp_phase_skips_unmatched_directories(self):
+        (self.project / ".planning" / "phases" / "7-foo").mkdir()
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        self.assertEqual(reviews.newest_stamp_phase(self.project), "06.47")
+
+    def test_impossible_stamp_is_skipped(self):
+        self.diagnostics("20261399T095452Z", "bad", **{"gsd-review-fable-review.md": "# ok"})
+        self.diagnostics("20261104T095452Z", "good", **{"gsd-review-fable-review.md": "# ok"})
+        self.assertEqual([r.key for r in reviews.past_runs(self.project, "06.47")], ["gsd-review-good"])
+        self.assertEqual(reviews.newest_stamp_phase(self.project), "06.47")
+
+    def test_refresh_returns_past_run_unchanged(self):
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        run = reviews.past_runs(self.project, "06.47")[0]
+        self.assertIs(reviews.refresh(run, self.project), run)
+        self.assertEqual(run.kind, "past")
+
+    def test_explicit_phase_without_runs_does_not_fall_back(self):
+        (self.project / ".planning" / "phases" / "07-next").mkdir()
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        listing = reviews.scan(self.project, "7", NOW)
+        self.assertEqual((listing.phase, listing.past, listing.fell_back), ("07", [], False))
+
+    def test_stub_marker_beyond_head_ignored_and_unchanged_files_not_reread(self):
+        self.diagnostics("20261104T095452Z", "new", **{
+            "gsd-review-fable-review.md": "x" * 5000 + "failed or returned empty output"})
+        self.assertEqual(reviews.past_runs(self.project, "06.47")[0].reviewers[0].state, "done")
+        with mock.patch.object(reviews, "frontmatter", side_effect=AssertionError):
+            (self.phase / "06.47-REVIEWS.md").write_text(
+                REVIEWS_MD % "2026-11-04T09:54:52+00:00", encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                reviews.past_runs(self.project, "06.47")
+        reviews.past_runs(self.project, "06.47")
+        with mock.patch.object(reviews, "frontmatter", side_effect=AssertionError):
+            reviews.past_runs(self.project, "06.47")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -224,6 +224,50 @@ def scan_live(root: Path, now: datetime | None = None) -> list[ReviewRun]:
     return sorted(runs, key=lambda r: r.started, reverse=True)
 
 
+STUB_HEAD = 4096
+_CACHE: dict = {}
+
+
+def cached(path: Path, tag: str, loader):
+    """loader(path) memoised on the file's (size, mtime_ns); raises OSError like stat."""
+    stat = path.stat()
+    key, slot = (stat.st_size, stat.st_mtime_ns), (str(path), tag)
+    hit = _CACHE.get(slot)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    value = loader(path)
+    if len(_CACHE) > 4000:
+        _CACHE.clear()
+    _CACHE[slot] = (key, value)
+    return value
+
+
+def has_stub_marker(path: Path) -> bool:
+    def load(file: Path) -> bool:
+        with open(file, "rb") as handle:
+            head = handle.read(STUB_HEAD).decode("utf-8", errors="replace")
+        return any(m in head for m in STUB_MARKERS)
+    return cached(path, "stub", load)
+
+
+def cached_lane_model(directory: Path, name: str) -> str | None:
+    path = directory / f"gsd-review-lane-result-{name}.json"
+    try:
+        return cached(path, "lane", lambda p: lane_model(read_lane(p.parent, name)))
+    except FileNotFoundError:
+        return None
+
+
+def stamp_time(name: str) -> datetime | None:
+    match = PAST_NAME.fullmatch(name)
+    if match is None:
+        return None
+    try:
+        return datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
 PAST_NAME = re.compile(r"(\d{8}T\d{6}Z)-(gsd-review-\w+)")
 ATTACH_WINDOW = timedelta(hours=1)
 
@@ -315,8 +359,13 @@ def reviews_md_of(directory: Path) -> tuple[Path, dict, datetime] | None:
         path = next(iter(sorted(directory.glob("*-REVIEWS.md"))), None)
         if path is None:
             return None
-        meta = frontmatter(path.read_text(encoding="utf-8", errors="replace"))
-        return path, meta, parse_time(meta.get("reviewed_at")) or moment(path)
+
+        def load(file: Path) -> tuple[dict, datetime]:
+            meta = frontmatter(file.read_text(encoding="utf-8", errors="replace"))
+            return meta, parse_time(meta.get("reviewed_at")) or moment(file)
+
+        meta, when = cached(path, "reviews", load)
+        return path, meta, when
     except OSError:
         return None
 
@@ -329,9 +378,8 @@ def past_reviewers(directory: Path, review: dict | None, models: dict) -> list[R
         report, error = (report if report.is_file() else None), (error if error.is_file() else None)
         if report is None and error is None:
             continue
-        stub = report is None or any(
-            m in report.read_text(encoding="utf-8", errors="replace") for m in STUB_MARKERS)
-        model = lane_model(read_lane(directory, name)) or models.get(name)
+        stub = report is None or has_stub_marker(report)
+        model = cached_lane_model(directory, name) or models.get(name)
         reviewers.append(Reviewer(name, instances.get(name, {}).get("cli"),
                                   model if isinstance(model, str) else None,
                                   "failed" if stub else "done", report, error))
@@ -343,12 +391,11 @@ def past_runs(root: Path, phase: str) -> list[ReviewRun]:
     if folder is None:
         return []
     try:
-        entries = [(m, e) for e in (folder / ".review-diagnostics").iterdir()
-                   if e.is_dir() and (m := PAST_NAME.fullmatch(e.name))]
+        entries = [(PAST_NAME.fullmatch(e.name), e) for e in (folder / ".review-diagnostics").iterdir()
+                   if stamp_time(e.name) is not None and e.is_dir()]
     except OSError:
         return []
-    stamps = {e: datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-              for m, e in entries}
+    stamps = {e: stamp_time(e.name) for _, e in entries}
     attached, owner = reviews_md_of(folder), None
     if attached is not None and stamps:
         near = min(stamps.items(), key=lambda item: (abs(item[1] - attached[2]), -item[1].timestamp()))
@@ -396,9 +443,11 @@ def newest_stamp_phase(root: Path) -> str | None:
     best = None
     for name in phase_names(root):
         folder = phase_dir(root, name)
+        if folder is None:
+            continue
         try:
-            stamps = [m.group(1) for e in (folder / ".review-diagnostics").iterdir()
-                      if (m := PAST_NAME.fullmatch(e.name))]
+            stamps = [e.name[:16] for e in (folder / ".review-diagnostics").iterdir()
+                      if stamp_time(e.name) is not None]
         except OSError:
             continue
         if stamps and (best is None or max(stamps) > best[0]):
@@ -407,11 +456,12 @@ def newest_stamp_phase(root: Path) -> str | None:
 
 
 def scan(root: Path, phase: str | None = None, now: datetime | None = None) -> Listing:
+    defaulted = phase is None
     phase = phase or current_phase(root)
     phase = normalise_phase(phase) if phase else None
     past = past_runs(root, phase) if phase else []
     fell_back = False
-    if not past:
+    if not past and defaulted:
         other = newest_stamp_phase(root)
         if other is not None:
             phase, past, fell_back = other, past_runs(root, other), True
@@ -429,6 +479,8 @@ def scan(root: Path, phase: str | None = None, now: datetime | None = None) -> L
 def refresh(run: ReviewRun, root: Path, now: datetime | None = None) -> ReviewRun:
     """Re-evaluate one run. A vanished temp directory hands over to its diagnostics copy;
     without one (or when the run no longer belongs here) it stays "stale"."""
+    if run.kind == "past":
+        return run
     now = now or datetime.now(timezone.utc)
     try:
         started, _, until = run_window(run.directory)
