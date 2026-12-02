@@ -160,9 +160,16 @@ The maintainer chose A.
   output`); `running` when matched and its source was updated within the
   stall window; `stalled` when matched but not updated within it; `waiting`
   otherwise. Stall window: 10 minutes (builder may make it a constant).
+  GSD redirects each lane's output into its lane-result file, so the shell
+  creates that file empty when the lane starts; an empty or not-yet-valid
+  lane-result file means the lane is in progress: `running` (matched or not)
+  until 60 minutes after the file's mtime, then `stalled`. Only a parsed lane
+  result with `ok: false`, or a valid one without a report, is `failed`.
 - **A run is live** while its temp directory exists, any reviewer is
   `waiting` or `running`, and something in it moved within the stall window:
-  a file in the run directory or a matched session was updated. Lanes run
+  a file in the run directory or a matched session was updated, or a lane
+  is in progress (for up to 60 minutes; Codex lanes write nothing else until
+  they exit). Lanes run
   sequentially by default, so a `waiting` reviewer is normal while another
   runs. A temp directory with no activity in the stall window, or whose
   reviewers are all done, failed or stalled, is listed as "Not cleaned up"

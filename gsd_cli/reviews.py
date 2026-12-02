@@ -12,6 +12,7 @@ from . import config
 from .review_streams import Candidate, claude_candidates, opencode_candidates, prompt_digest
 
 STALL = timedelta(minutes=10)
+IN_PROGRESS = timedelta(minutes=60)
 START_MARGIN = timedelta(minutes=1)
 STUB_MARKERS = ("review did not run: prompt exceeds", "failed or returned empty output")
 MODEL_SUFFIX = re.compile(r"\s*\([^()]*\)\s*$")
@@ -96,18 +97,26 @@ def expected_names(directory: Path, review: dict | None) -> list[str]:
     return [n for n in names if n in review["instances"]]
 
 
-def read_lane(directory: Path, name: str) -> dict | None:
+PENDING = "pending"  # lane result file exists but holds no complete JSON yet
+
+
+def read_lane(directory: Path, name: str) -> dict | str | None:
+    """The parsed lane result; None when there is no file; PENDING while the lane runs.
+    GSD redirects the lane's output into this file, so the shell creates it empty when
+    the lane starts and it only becomes valid JSON when the lane exits."""
     try:
-        data = json.loads((directory / f"gsd-review-lane-result-{name}.json").read_text(encoding="utf-8"))
+        text = (directory / f"gsd-review-lane-result-{name}.json").read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    try:
+        data = json.loads(text)
     except ValueError:
-        return {}
+        return PENDING
     return data if isinstance(data, dict) else {}
 
 
-def lane_model(lane: dict | None) -> str | None:
-    model = (lane or {}).get("model")
+def lane_model(lane: dict | str | None) -> str | None:
+    model = lane.get("model") if isinstance(lane, dict) else None
     value = model.get("value") if isinstance(model, dict) else None
     return value if isinstance(value, str) and value else None
 
@@ -126,16 +135,18 @@ def match_candidates(reviewers: list[Reviewer], candidates: list[Candidate]) -> 
                 break
 
 
-def reviewer_state(reviewer: Reviewer, lane: dict | None, now: datetime) -> str:
-    stub = False
-    if reviewer.report is not None:
-        stub = any(m in reviewer.report.read_text(encoding="utf-8", errors="replace")
-                   for m in STUB_MARKERS)
-    if stub or (lane is not None and lane.get("ok") is False):
+def reviewer_state(reviewer: Reviewer, lane: dict | str | None, now: datetime,
+                   pending_since: datetime | None = None) -> str:
+    """A report decides; else an in-progress lane (PENDING, started at `pending_since`) runs
+    for up to IN_PROGRESS; else a finished lane without a report failed; else the session."""
+    stub = reviewer.report is not None and has_stub_marker(reviewer.report)
+    if stub or (isinstance(lane, dict) and lane.get("ok") is False):
         return "failed"
     if reviewer.report is not None:
         return "done"
-    if lane is not None:
+    if lane == PENDING and pending_since is not None:
+        return "running" if now - pending_since <= IN_PROGRESS else "stalled"
+    if isinstance(lane, dict):
         return "failed"
     if reviewer.candidate is not None:
         return "running" if now - reviewer.candidate.updated <= STALL else "stalled"
@@ -174,9 +185,11 @@ def read_run(directory: Path, root: Path, review: dict | None, pool: list[Candid
     ids = plan_ids(directory)
     phase = ids[0].rsplit("-", 1)[0] if ids else None
     instances = review["instances"] if review else {}
-    reviewers, lanes = [], {}
+    reviewers, lanes, pending = [], {}, {}
     for name in expected_names(directory, review):
         lane = lanes[name] = read_lane(directory, name)
+        if lane == PENDING:
+            pending[name] = moment(directory / f"gsd-review-lane-result-{name}.json")
         report, error = directory / f"gsd-review-{name}.md", directory / f"gsd-review-{name}.err"
         reviewers.append(Reviewer(
             name, instances.get(name, {}).get("cli"),
@@ -187,9 +200,11 @@ def read_run(directory: Path, root: Path, review: dict | None, pool: list[Candid
     if not any(r.candidate for r in reviewers) and not owns_plans(root, ids):
         return None
     for reviewer in reviewers:
-        reviewer.state = reviewer_state(reviewer, lanes[reviewer.name], now)
+        reviewer.state = reviewer_state(reviewer, lanes[reviewer.name], now, pending.get(reviewer.name))
     activity = max([newest] + [r.candidate.updated for r in reviewers if r.candidate])
-    active = any(r.state in ("waiting", "running") for r in reviewers) and now - activity <= STALL
+    lane_running = any(now - since <= IN_PROGRESS for since in pending.values())
+    active = any(r.state in ("waiting", "running") for r in reviewers) \
+        and (now - activity <= STALL or lane_running)
     return ReviewRun(directory.name, "live" if active else "stale", phase, started, directory, reviewers)
 
 

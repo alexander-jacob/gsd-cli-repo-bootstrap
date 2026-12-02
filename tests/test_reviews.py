@@ -114,6 +114,57 @@ class LiveRunTests(unittest.TestCase):
         self.assertEqual(run.reviewers[0].state, "failed")
         self.assertEqual(run.reviewers[0].model, "claude-fable-5-2 (reasoning=high)")
 
+    def test_empty_lane_file_is_running_and_keeps_run_live(self):
+        # GSD redirects the lane's output into its result file, so the shell creates it
+        # empty when the lane starts; nothing else changes until the lane exits.
+        self.run_dir(age=timedelta(minutes=30),
+                     reports={"fable-review": "# ok", "grok-review": "# ok"},
+                     lane_results={"fable-review": OK, "grok-review": {**OK, "slug": "opencode"}},
+                     lane_texts={"gemini-review": ""})
+        run = self.scan()[0]
+        self.assertEqual(run.kind, "live")
+        self.assertEqual(self.states(run),
+                         {"fable-review": "done", "grok-review": "done", "gemini-review": "running"})
+
+    def test_half_written_lane_with_candidate_is_running(self):
+        self.run_dir(age=timedelta(minutes=20), lane_texts={"fable-review": '{"slug": "cla'})
+        self.claude(start=NOW - timedelta(minutes=20))
+        run = self.scan()[0]
+        self.assertEqual(run.kind, "live")
+        self.assertEqual(self.states(run)["fable-review"], "running")
+        self.assertEqual(run.reviewers[0].candidate.session_id, "c1")
+
+    def test_in_progress_lane_older_than_an_hour_is_stalled(self):
+        self.run_dir(age=timedelta(minutes=61), lane_texts={"gemini-review": ""})
+        run = self.scan()[0]
+        self.assertEqual(run.kind, "stale")
+        self.assertEqual(self.states(run)["gemini-review"], "stalled")
+
+    def test_codex_reviewer_with_in_progress_lane_is_running(self):
+        instances = {**INSTANCES, "astra-review": {"cli": "codex", "model": "gpt-5.5"}}
+        self.write_config({"review": {"reviewer_instances": instances, "default_reviewers": ["astra-review"]}})
+        self.run_dir(age=timedelta(minutes=25), lane_texts={"astra-review": ""})
+        run = self.scan()[0]
+        self.assertEqual(run.kind, "live")
+        self.assertEqual(self.states(run), {"astra-review": "running"})
+
+    def test_valid_lane_with_ok_false_is_failed(self):
+        self.run_dir(lane_results={"gemini-review": {**OK, "ok": False}})
+        self.assertEqual(self.states(self.scan()[0])["gemini-review"], "failed")
+
+    def test_invalid_lane_with_report_takes_state_from_report(self):
+        self.run_dir(reports={"fable-review": "# ok",
+                              "grok-review": "failed or returned empty output"},
+                     lane_texts={"fable-review": "", "grok-review": "{"})
+        states = self.states(self.scan()[0])
+        self.assertEqual((states["fable-review"], states["grok-review"]), ("done", "failed"))
+
+    def test_live_report_stub_check_uses_the_cache(self):
+        self.run_dir(reports={"fable-review": "# ok"})
+        with mock.patch.object(reviews, "has_stub_marker", wraps=reviews.has_stub_marker) as check:
+            self.scan()
+        check.assert_called_once_with(self.tmp / "gsd-review-abc" / "gsd-review-fable-review.md")
+
     def test_same_cli_and_model_assigned_by_start_order(self):
         instances = {**INSTANCES, "astra-review": {"cli": "opencode", "model": "openrouter/x-ai/grok-4.7"}}
         self.write_config({"review": {"reviewer_instances": instances,
@@ -296,6 +347,13 @@ class PastRunTests(unittest.TestCase):
             "gsd-review-lane-result-fable-review.json": json.dumps(OK)})
         self.assertEqual(reviews.past_runs(self.project, "06.47")[0].reviewers[0].model,
                          "claude-fable-5-2 (reasoning=high)")
+
+    def test_empty_preserved_lane_does_not_fail_a_reported_reviewer(self):
+        self.diagnostics("20261104T095452Z", "new", **{
+            "gsd-review-fable-review.md": "# ok",
+            "gsd-review-lane-result-fable-review.json": ""})
+        reviewer = reviews.past_runs(self.project, "06.47")[0].reviewers[0]
+        self.assertEqual((reviewer.state, reviewer.model), ("done", None))
 
     def test_past_run_for(self):
         self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})

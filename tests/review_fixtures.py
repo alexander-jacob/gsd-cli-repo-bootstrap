@@ -73,8 +73,10 @@ def add_part(conn, sid, message_id, part_id, data, t_ms, role="assistant"):
     conn.commit()
 
 
-def temp_run(tmpdir, suffix, *, prompt, plan_ids, reports={}, errors={}, lane_results={}):
-    """Create a GSD review run directory ``gsd-review-<suffix>`` under tmpdir."""
+def temp_run(tmpdir, suffix, *, prompt, plan_ids, reports={}, errors={}, lane_results={}, lane_texts={}):
+    """Create a GSD review run directory ``gsd-review-<suffix>`` under tmpdir. ``lane_texts``
+    writes raw lane-result files, e.g. "" for the empty file the shell redirect creates
+    when a lane starts."""
     run = Path(tmpdir) / f"gsd-review-{suffix}"
     run.mkdir(parents=True, exist_ok=True)
     (run / "gsd-review-prompt.md").write_text(prompt, encoding="utf-8")
@@ -87,4 +89,6 @@ def temp_run(tmpdir, suffix, *, prompt, plan_ids, reports={}, errors={}, lane_re
         (run / f"gsd-review-{name}.err").write_text(text, encoding="utf-8")
     for name, result in lane_results.items():
         (run / f"gsd-review-lane-result-{name}.json").write_text(json.dumps(result), encoding="utf-8")
+    for name, text in lane_texts.items():
+        (run / f"gsd-review-lane-result-{name}.json").write_text(text, encoding="utf-8")
     return run
