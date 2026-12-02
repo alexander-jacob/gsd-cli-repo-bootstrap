@@ -23,6 +23,7 @@ gsd-cli sessions codex
 | `sessions [claude\|codex]` | Session, agent and reviewer information recovered from logs | Read-only; historical evidence may be incomplete |
 | `sessions codex --pick` | Interactive session selection | Read-only |
 | `sessions codex --pick 1` | Select a numbered session | Read-only |
+| `tui [--phase PHASE]` | Live and past cross-AI reviews | Read-only; needs the `tui` extra |
 | `policy` | Validates `gsd-cli.config.json` and prints one line naming it | Read-only; `policy --json` adds the full policy and its differences from the shipped starter |
 | `check --json` | The `check` results as JSON, with a machine-readable `reason` per entry | Read-only; same exit code as text mode |
 | `RUNTIME BLUEPRINT --config --json` | The complete preview, including per-agent findings with codes | Requires `--config`; exclusive with `--details`; read-only |

@@ -8,13 +8,15 @@
 - `gsd_cli/config.py` owns discovery, migration, three-way capture, ownership metadata, file locking and journal recovery.
 - `gsd_cli/claude_agents.py` plans project-local definitions from the selected upstream agent sources. Exact paths, Git state and content hashes guard creation, updates and removal.
 - `gsd_cli/sessions.py` reads session logs, resolves expectations through the non-mutating preview bridge, and retains historical compatibility mappings only for old records.
+- `gsd_cli/review_streams.py` finds headless reviewer sessions (Claude logs, the opencode database opened read-only) and follows them incrementally; `gsd_cli/reviews.py` finds live, not-cleaned-up and past `/gsd-review` runs and their reviewers' states. Neither imports Click or Textual.
+- `gsd_cli/tui.py` is the Textual review viewer behind `gsd-cli tui`; Textual is only in the `tui` extra and `cli.py` imports the module inside that command.
 - `gsd_cli/models.py` defines the machine-readable envelopes, payloads and `FindingCode`; `gsd_cli/policy_model.py` models `gsd-cli.config.json` for its schema only. `gsd-cli schema NAME` prints schemas generated from them.
 - Tests use unittest, temporary projects, real temporary Git indexes and fabricated CLI/session logs. CI covers Python 3.10 and 3.11.
 - `examples/gsd-config-example.json` mirrors the complete starter policy. It is not an effective GSD config fragment.
 
 ## Build, Test, and Development Commands
 
-Use Python 3.10+ on POSIX, with Click and Pydantic installed in a virtual environment. Install with `pipx install .`; develop with `python -m pip install -e '.[test]'` in a venv (the `test` extra adds pytest, pytest-xdist and jsonschema).
+Use Python 3.10+ on POSIX, with Click and Pydantic installed in a virtual environment. Install with `pipx install .`; develop with `python -m pip install -e '.[test,tui]'` in a venv (the `test` extra adds pytest, pytest-xdist and jsonschema; the `tui` extra adds Textual).
 
 - `python -m gsd_cli --help`: read-only help, including outside a project. `gsd-cli --version` (`-V`) prints the installed version from package metadata; an editable install keeps reporting the version from its last `pip install -e .`, and `python -m gsd_cli` from the repo root can read a leftover build `*.egg-info`, so reinstall after bumping `pyproject.toml`.
 - `python -m pytest -n auto tests`: full offline suite. Always run tests with `-n auto` so they spread over all CPUs, including single test files (`python -m pytest -n auto tests/test_preview.py`). Tests stay unittest-style; pytest only runs them.
@@ -22,6 +24,7 @@ Use Python 3.10+ on POSIX, with Click and Pydantic installed in a virtual enviro
 - `gsd-cli check [claude|codex]`: read-only version diagnostics; check both when omitted, exit nonzero on any failure.
 - `gsd-cli init`: migrate/seed complete policy and tracked defaults, preserving working config.
 - `gsd-cli status` and `gsd-cli sessions [claude|codex] [--pick [N]]`: strictly read-only; no capture, recovery or log writes.
+- `gsd-cli tui [--phase PHASE]`: strictly read-only viewer of live and past cross-AI reviews; needs the `tui` extra.
 - `gsd-cli policy [--json]`: validate the project policy; `--json` prints it. `gsd-cli schema [NAME]`: print JSON Schemas (`status`, `check`, `policy`, `preview`, `sessions`, `error`, `policy-file`).
 - `--json` (before the first `--`) on `status`, `check`, `policy`, `sessions` and `RUNTIME BLUEPRINT --config` prints one envelope document; it is read-only, requires `--config` for runtime launches and is exclusive with `--details`.
 
@@ -37,7 +40,7 @@ Use Python 3.10+ on POSIX, with Click and Pydantic installed in a virtual enviro
 
 ## Coding and Testing Guidelines
 
-Use four-space Python indentation, descriptive snake_case names, two-space JSON and unittest. Keep Click at the CLI boundary; domain logic must be usable without a Click context. Avoid runtime dependencies beyond Click, Pydantic and the standard library; pytest, pytest-xdist and jsonschema are test-only, in the `test` extra. Pydantic defines machine-readable output and its schemas only.
+Use four-space Python indentation, descriptive snake_case names, two-space JSON and unittest. Keep Click at the CLI boundary; domain logic must be usable without a Click context. Avoid runtime dependencies beyond Click, Pydantic and the standard library; pytest, pytest-xdist and jsonschema are test-only, in the `test` extra; Textual is optional, in the `tui` extra. Pydantic defines machine-readable output and its schemas only.
 
 Test argument forwarding at the first `--`, both runtimes, arbitrary blueprint names and partial role overrides, permissions, billing by adapter, missing executable preflight, logs, historical session compatibility, default stability, recursive capture conflicts, stale ownership, Git migration and interrupted-write recovery. Tests must not use real credentials or paid model calls. Use actual temporary files for persistence checks.
 

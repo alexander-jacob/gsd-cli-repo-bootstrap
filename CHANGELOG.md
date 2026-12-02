@@ -27,6 +27,10 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Added
+
+- `gsd-cli tui [--phase PHASE]` follows cross-AI reviewers' findings live during `/gsd-review` and reopens past review runs. It is read-only and needs the `tui` extra (`pipx install 'gsd-workflow-cli[tui]'`). Press `l` on a finished reviewer to switch between its report and its session log.
+
 ## [3.0.0](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/tag/v3.0.0) — 2026-11-24
 
 - Replace workflow/level launches with explicit `gsd-cli RUNTIME BLUEPRINT` selection. Policies and JSON output now use version 2. Existing project policies require [manual conversion](MIGRATION.md#convert-a-version-one-project-policy). Historical session reports remain readable.
