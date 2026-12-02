@@ -94,6 +94,23 @@ Path(os.environ['GSD_TEST_LOG']).write_text(json.dumps({
 
 
 class GsdCliTestCase(GsdCliFixture):
+    def test_tui_without_textual_explains_extra(self):
+        blocked = self.root / "blocked"
+        (blocked / "textual").mkdir(parents=True)
+        (blocked / "textual" / "__init__.py").write_text('raise ImportError("blocked")\n', encoding="utf-8")
+        env = {**self.env, "PYTHONPATH": os.pathsep.join(filter(None, [str(blocked), self.env.get("PYTHONPATH")]))}
+        result = self.run_launcher("tui", env=env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("gsd-cli tui needs the tui extra: pipx install 'gsd-workflow-cli[tui]' "
+                      "(or pip install 'gsd-workflow-cli[tui]')", result.stderr)
+
+    def test_tui_outside_project_fails(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        result = self.run_launcher("tui", cwd=empty)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("No GSD project found", result.stderr)
+
     def test_init_seeds_complete_policy_without_changing_working(self):
         before = self.config_path.read_bytes()
         self.initialize()

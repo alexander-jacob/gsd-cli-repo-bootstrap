@@ -131,6 +131,22 @@ def sessions_command(args):
     sessions.sessions_command(root, list(args))
 
 
+TUI_EXTRA_MISSING = ("gsd-cli tui needs the tui extra: pipx install 'gsd-workflow-cli[tui]' "
+                     "(or pip install 'gsd-workflow-cli[tui]')")
+
+
+@cli.command('tui')
+@click.option('--phase', metavar='PHASE', help='Past runs of this phase (default: the current phase).')
+def tui_command(phase):
+    """Follow live cross-AI reviews and reopen past runs (read-only)."""
+    root = config.discover()
+    try:
+        from . import tui
+    except ImportError as exc:
+        raise click.ClickException(TUI_EXTRA_MISSING) from exc
+    tui.run_tui(root, phase)
+
+
 def guard_billing(runtime: str, review: dict) -> None:
     adapters = {runtime} | {review['reviewer_instances'][name]['cli'] for name in review['default_reviewers']}
     if 'claude' in adapters and os.environ.get('ANTHROPIC_API_KEY'):

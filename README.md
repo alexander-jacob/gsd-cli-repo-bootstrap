@@ -58,13 +58,16 @@ gsd-cli status
 gsd-cli policy --json
 gsd-cli codex medium --config --details
 gsd-cli sessions codex
+gsd-cli tui
 gsd-cli schema preview
 
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -e '.[test]'
+python -m pip install -e '.[test,tui]'
 python -m pytest -n auto tests
 ```
+
+`gsd-cli tui [--phase PHASE]` follows cross-AI reviewers live during `/gsd-review` and reopens past runs of a phase. It is read-only and needs the `tui` extra: `pipx install 'gsd-workflow-cli[tui]'`.
 
 The [machine-readable output guide](docs/json-output.md) describes version-two envelopes. Private launch records live in `$XDG_STATE_HOME/gsd-cli/launches.jsonl` (normally `~/.local/state/gsd-cli/launches.jsonl`). The [performance/cost audit](docs/nodes/2026-11-10-gsd-performance-cost-audit.md) records the rationale behind earlier routing choices.
 
