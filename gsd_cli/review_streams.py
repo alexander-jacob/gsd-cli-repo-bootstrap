@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import os
 import re
+import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .sessions import is_review_prompt, most_common, parse_timestamp, prompt_text, read_jsonl
@@ -119,3 +121,142 @@ class ClaudeStream:
             else:
                 continue
             self.blocks.append(Block(new[0], new[1], f"{origin}:{index}"))
+
+
+def opencode_db() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode" / "opencode.db"
+
+
+def json_object(raw) -> dict | None:
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def from_millis(value) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(value / 1000, tz=timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def open_read_only(db: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+
+
+def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None) -> list[Candidate]:
+    db = db or opencode_db()
+    if not db.exists():
+        return []
+    found = []
+    conn = None
+    try:
+        conn = open_read_only(db)
+        sessions = conn.execute(
+            "SELECT id, model, time_created, time_updated FROM session "
+            "WHERE directory = ? AND parent_id IS NULL AND time_created >= ? ORDER BY time_created",
+            (str(git_root), int(since.timestamp() * 1000))).fetchall()
+        for sid, model, created, updated in sessions:
+            prompt = first_text(conn, sid)
+            start, end = from_millis(created), from_millis(updated)
+            if prompt is None or not is_review_prompt(prompt) or start is None or end is None:
+                continue
+            found.append(Candidate("opencode", sid, model_name(model), start, end,
+                                   prompt_digest(prompt), db))
+    except sqlite3.Error:
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+    return found
+
+
+def first_text(conn: sqlite3.Connection, session_id: str) -> str | None:
+    rows = conn.execute("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id",
+                        (session_id,))
+    for (raw,) in rows:
+        data = json_object(raw)
+        if data and data.get("type") == "text" and isinstance(data.get("text"), str):
+            return data["text"]
+    return None
+
+
+def model_name(raw) -> str | None:
+    data = json_object(raw)
+    if data and isinstance(data.get("id"), str) and isinstance(data.get("providerID"), str):
+        return f"{data['providerID']}/{data['id']}"
+    return None
+
+
+def opencode_tool_text(data: dict) -> str:
+    state = data.get("state")
+    state = state if isinstance(state, dict) else {}
+    values = state.get("input")
+    first = next(iter(values.values()), "") if isinstance(values, dict) else ""
+    return f"{data.get('tool', '')} {state.get('status', '')} {first}"[:TOOL_TEXT_LIMIT]
+
+
+class OpencodeStream:
+    """Follows one opencode session through a read-only database connection."""
+
+    def __init__(self, db: Path, session_id: str):
+        self.db = db
+        self.session_id = session_id
+        self.blocks: list[Block] = []
+        self.updated: datetime | None = None
+        self._conn: sqlite3.Connection | None = None
+        self._last_seen = -1
+        self._index: dict[str, int] = {}
+
+    def poll(self) -> bool:
+        try:
+            if self._conn is None:
+                self._conn = open_read_only(self.db)
+            rows = self._conn.execute(
+                "SELECT part.id, part.time_updated, part.data, message.data FROM part "
+                "JOIN message ON message.id = part.message_id "
+                "WHERE part.session_id = ? AND part.time_updated >= ? "
+                "ORDER BY part.time_created, part.id", (self.session_id, self._last_seen)).fetchall()
+        except sqlite3.Error:
+            self.close()
+            return False
+        changed = False
+        for part_id, time_updated, raw, message in rows:
+            if isinstance(time_updated, int):
+                self._last_seen = max(self._last_seen, time_updated)
+                moment = from_millis(time_updated)
+                if moment and (self.updated is None or moment > self.updated):
+                    self.updated = moment
+            changed |= self.apply(part_id, raw, message)
+        return changed
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
+            self._conn = None
+
+    def apply(self, part_id: str, raw, message) -> bool:
+        owner, data = json_object(message), json_object(raw)
+        if not owner or owner.get("role") != "assistant" or not data:
+            return False
+        kind = data.get("type")
+        if kind in ("text", "reasoning"):
+            block = Block(kind, str(data.get("text", "")), part_id)
+        elif kind == "tool":
+            block = Block("tool", opencode_tool_text(data), part_id)
+        else:
+            return False
+        position = self._index.get(part_id)
+        if position is None:
+            self._index[part_id] = len(self.blocks)
+            self.blocks.append(block)
+            return True
+        if self.blocks[position] == block:
+            return False
+        self.blocks[position] = block
+        return True

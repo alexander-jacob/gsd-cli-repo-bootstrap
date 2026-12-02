@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -35,3 +36,38 @@ def append_claude(path, record_or_text, *, newline=True):
     text = record_or_text if isinstance(record_or_text, str) else json.dumps(record_or_text)
     with open(path, "ab") as handle:
         handle.write(text.encode("utf-8") + (b"\n" if newline else b""))
+
+
+def opencode_db_fixture(path):
+    """Create an opencode database with only the tables the readers query."""
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, model TEXT,
+                              time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER,
+                              time_updated INTEGER, data TEXT);
+        CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
+                           time_created INTEGER, time_updated INTEGER, data TEXT);
+    """)
+    conn.commit()
+    return conn
+
+
+def add_opencode_session(conn, sid, directory, model, created_ms, prompt, *, parent_id=None):
+    """Insert a session whose first message is the user prompt as a text part."""
+    conn.execute("INSERT INTO session VALUES (?, ?, ?, ?, ?, ?)",
+                 (sid, str(directory), parent_id, json.dumps(model) if isinstance(model, dict) else model,
+                  created_ms, created_ms))
+    add_part(conn, sid, f"{sid}-user", f"{sid}-prompt", {"type": "text", "text": prompt},
+             created_ms, role="user")
+
+
+def add_part(conn, sid, message_id, part_id, data, t_ms, role="assistant"):
+    """Insert or replace a part (creating its message if needed) at time t_ms."""
+    conn.execute("INSERT OR IGNORE INTO message VALUES (?, ?, ?, ?, ?)",
+                 (message_id, sid, t_ms, t_ms, json.dumps({"role": role})))
+    created = conn.execute("SELECT time_created FROM part WHERE id = ?", (part_id,)).fetchone()
+    conn.execute("INSERT OR REPLACE INTO part VALUES (?, ?, ?, ?, ?, ?)",
+                 (part_id, message_id, sid, created[0] if created else t_ms, t_ms, json.dumps(data)))
+    conn.execute("UPDATE session SET time_updated = max(time_updated, ?) WHERE id = ?", (t_ms, sid))
+    conn.commit()

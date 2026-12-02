@@ -2,13 +2,15 @@
 
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from review_fixtures import append_claude, assistant_record, claude_review_log
+from review_fixtures import (add_opencode_session, add_part, append_claude, assistant_record,
+                             claude_review_log, opencode_db_fixture)
 from gsd_cli import review_streams
 
 START = datetime(2026, 10, 1, 9, 0, tzinfo=timezone.utc)
@@ -93,6 +95,120 @@ class ClaudeStreamTests(unittest.TestCase):
         append_claude(path, line[30:])
         self.assertTrue(stream.poll())
         self.assertEqual([b.text for b in stream.blocks], ["late"])
+
+
+class OpencodeStreamTests(unittest.TestCase):
+    MODEL = {"id": "x-ai/grok-4.7", "providerID": "openrouter", "variant": "high"}
+    T0 = int(START.timestamp() * 1000)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.project = self.temp / "project"
+        self.project.mkdir()
+        self.db = self.temp / "opencode.db"
+        self.conn = opencode_db_fixture(self.db)
+        self.addCleanup(self.conn.close)
+
+    def session(self, sid="s1", **kwargs):
+        args = {"directory": self.project, "model": self.MODEL, "created_ms": self.T0, "prompt": REVIEW, **kwargs}
+        add_opencode_session(self.conn, sid, args.pop("directory"), args.pop("model"),
+                             args.pop("created_ms"), args.pop("prompt"), **args)
+
+    def part(self, part_id, data, offset=1000, message_id="m1", sid="s1"):
+        add_part(self.conn, sid, message_id, part_id, data, self.T0 + offset)
+
+    def test_candidates_match_directory_and_review_prompt(self):
+        self.session("review")
+        self.session("plain", prompt="Hello")
+        self.session("elsewhere", directory=self.temp / "other")
+        self.session("child", parent_id="review")
+        found = review_streams.opencode_candidates(self.project, START - timedelta(hours=1), self.db)
+        self.assertEqual([c.session_id for c in found], ["review"])
+        self.assertEqual(found[0].cli, "opencode")
+        self.assertEqual(found[0].model, "openrouter/x-ai/grok-4.7")
+        self.assertEqual(found[0].start, START)
+        self.assertEqual(found[0].digest, review_streams.prompt_digest(REVIEW))
+        self.assertEqual(found[0].source, self.db)
+        self.assertEqual(review_streams.opencode_candidates(self.project, START + timedelta(seconds=1), self.db), [])
+
+    def test_candidates_skip_malformed_rows(self):
+        self.session("bad-model", model="not json")
+        self.session("good")
+        self.conn.execute("INSERT INTO part VALUES ('junk', 'm', 'good', 1, 1, 'not json')")
+        self.conn.commit()
+        found = review_streams.opencode_candidates(self.project, START - timedelta(hours=1), self.db)
+        self.assertEqual([c.session_id for c in found], ["bad-model", "good"])
+        self.assertIsNone(found[0].model)
+
+    def test_opencode_db_honours_xdg_data_home(self):
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": "/x"}):
+            self.assertEqual(review_streams.opencode_db(), Path("/x/opencode/opencode.db"))
+
+    def test_stream_skips_prompt_and_reads_assistant_parts(self):
+        self.session()
+        self.part("p1", {"type": "step-start"}, 1000)
+        self.part("p2", {"type": "reasoning", "text": "hmm"}, 2000)
+        self.part("p3", {"type": "text", "text": "Finding 1"}, 3000)
+        self.part("p4", {"type": "tool", "tool": "read",
+                         "state": {"status": "completed", "input": {"filePath": "a.py"}}}, 4000)
+        stream = review_streams.OpencodeStream(self.db, "s1")
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.kind for b in stream.blocks], ["reasoning", "text", "tool"])
+        self.assertEqual(stream.blocks[2].text, "read completed a.py")
+        self.assertEqual(stream.updated, START + timedelta(seconds=4))
+        self.assertFalse(stream.poll())
+
+    def test_updated_text_part_replaces_in_place(self):
+        self.session()
+        self.part("p1", {"type": "text", "text": "par"}, 1000)
+        stream = review_streams.OpencodeStream(self.db, "s1")
+        stream.poll()
+        self.part("p1", {"type": "text", "text": "partial done"}, 2000)
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["partial done"])
+        self.part("p2", {"type": "text", "text": "next"}, 3000)
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["partial done", "next"])
+
+    def test_db_is_opened_read_only(self):
+        self.session()
+        self.part("p1", {"type": "text", "text": "x"})
+        before = self.db.stat().st_mtime_ns
+        stream = review_streams.OpencodeStream(self.db, "s1")
+        stream.poll()
+        stream.poll()
+        with self.assertRaises(sqlite3.OperationalError):
+            stream._conn.execute("INSERT INTO session VALUES ('z', 'd', NULL, NULL, 1, 1)")
+        self.assertEqual(self.db.stat().st_mtime_ns, before)
+
+    def test_locked_or_missing_db_keeps_last_blocks(self):
+        self.session()
+        self.part("p1", {"type": "text", "text": "x"})
+        stream = review_streams.OpencodeStream(self.db, "s1")
+        stream.poll()
+        self.conn.close()
+        broken = self.temp / "broken.db"
+        broken.write_text("not sqlite")
+        os.replace(broken, self.db)
+        self.assertFalse(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["x"])
+        self.db.unlink()
+        self.assertFalse(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["x"])
+        self.assertEqual(review_streams.opencode_candidates(self.project, START, self.db), [])
+
+    def test_malformed_part_rows_are_skipped(self):
+        self.session()
+        self.conn.execute("INSERT INTO part VALUES ('bad', 'm1', 's1', ?, ?, 'not json')",
+                          (self.T0 + 500, self.T0 + 500))
+        self.part("p1", {"type": "text", "text": "ok"}, 1000)
+        self.part("p2", {"type": "tool", "tool": "read", "state": "oops"}, 2000)
+        self.part("p3", ["list"], 3000)
+        stream = review_streams.OpencodeStream(self.db, "s1")
+        self.assertTrue(stream.poll())
+        self.assertEqual(stream.blocks[0].text, "ok")
 
 
 if __name__ == "__main__":
