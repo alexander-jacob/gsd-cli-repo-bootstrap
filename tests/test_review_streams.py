@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -154,6 +155,7 @@ class OpencodeStreamTests(unittest.TestCase):
         self.part("p4", {"type": "tool", "tool": "read",
                          "state": {"status": "completed", "input": {"filePath": "a.py"}}}, 4000)
         stream = review_streams.OpencodeStream(self.db, "s1")
+        self.addCleanup(stream.close)
         self.assertTrue(stream.poll())
         self.assertEqual([b.kind for b in stream.blocks], ["reasoning", "text", "tool"])
         self.assertEqual(stream.blocks[2].text, "read completed a.py")
@@ -164,6 +166,7 @@ class OpencodeStreamTests(unittest.TestCase):
         self.session()
         self.part("p1", {"type": "text", "text": "par"}, 1000)
         stream = review_streams.OpencodeStream(self.db, "s1")
+        self.addCleanup(stream.close)
         stream.poll()
         self.part("p1", {"type": "text", "text": "partial done"}, 2000)
         self.assertTrue(stream.poll())
@@ -177,6 +180,7 @@ class OpencodeStreamTests(unittest.TestCase):
         self.part("p1", {"type": "text", "text": "x"})
         before = self.db.stat().st_mtime_ns
         stream = review_streams.OpencodeStream(self.db, "s1")
+        self.addCleanup(stream.close)
         stream.poll()
         stream.poll()
         with self.assertRaises(sqlite3.OperationalError):
@@ -187,17 +191,29 @@ class OpencodeStreamTests(unittest.TestCase):
         self.session()
         self.part("p1", {"type": "text", "text": "x"})
         stream = review_streams.OpencodeStream(self.db, "s1")
+        self.addCleanup(stream.close)
         stream.poll()
         self.conn.close()
+        good = self.temp / "good.db"
+        shutil.copy(self.db, good)
+        # Drop the open connection so the next poll must reconnect to the bad file.
+        stream.close()
         broken = self.temp / "broken.db"
         broken.write_text("not sqlite")
         os.replace(broken, self.db)
         self.assertFalse(stream.poll())
+        self.assertIsNone(stream._conn)
         self.assertEqual([b.text for b in stream.blocks], ["x"])
         self.db.unlink()
         self.assertFalse(stream.poll())
+        self.assertIsNone(stream._conn)
         self.assertEqual([b.text for b in stream.blocks], ["x"])
         self.assertEqual(review_streams.opencode_candidates(self.project, START, self.db), [])
+        shutil.copy(good, self.db)
+        self.conn = sqlite3.connect(self.db)
+        self.part("p2", {"type": "text", "text": "back"}, 2000)
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["x", "back"])
 
     def test_malformed_part_rows_are_skipped(self):
         self.session()
@@ -207,6 +223,7 @@ class OpencodeStreamTests(unittest.TestCase):
         self.part("p2", {"type": "tool", "tool": "read", "state": "oops"}, 2000)
         self.part("p3", ["list"], 3000)
         stream = review_streams.OpencodeStream(self.db, "s1")
+        self.addCleanup(stream.close)
         self.assertTrue(stream.poll())
         self.assertEqual(stream.blocks[0].text, "ok")
 
