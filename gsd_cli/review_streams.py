@@ -40,7 +40,7 @@ def prompt_digest(text: str) -> str:
     return hashlib.sha256(re.sub(r"\s+", " ", "\n".join(lines)).strip().encode("utf-8")).hexdigest()
 
 
-def claude_candidates(git_root: Path, since: datetime) -> list[Candidate]:
+def claude_candidates(git_root: Path, since: datetime, until: datetime | None = None) -> list[Candidate]:
     folder = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(git_root))
     found = []
     for log in sorted(folder.glob("*.jsonl")):
@@ -51,7 +51,8 @@ def claude_candidates(git_root: Path, since: datetime) -> list[Candidate]:
             continue
         prompt = next((prompt_text(r) for r in records if r.get("type") == "user"), "")
         times = [t for t in (parse_timestamp(r.get("timestamp")) for r in records) if t]
-        if not is_review_prompt(prompt) or not times or times[0] < since:
+        if not is_review_prompt(prompt) or not times or times[0] < since \
+                or (until is not None and times[0] > until):
             continue
         model, _ = most_common([
             r["message"].get("model") for r in records
@@ -146,7 +147,8 @@ def open_read_only(db: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
 
 
-def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None) -> list[Candidate]:
+def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None,
+                        until: datetime | None = None) -> list[Candidate]:
     db = db or opencode_db()
     if not db.exists():
         return []
@@ -154,10 +156,12 @@ def opencode_candidates(git_root: Path, since: datetime, db: Path | None = None)
     conn = None
     try:
         conn = open_read_only(db)
+        limit = None if until is None else int(until.timestamp() * 1000)
         sessions = conn.execute(
             "SELECT id, model, time_created, time_updated FROM session "
-            "WHERE directory = ? AND parent_id IS NULL AND time_created >= ? ORDER BY time_created",
-            (str(git_root), int(since.timestamp() * 1000))).fetchall()
+            "WHERE directory = ? AND parent_id IS NULL AND time_created >= ? "
+            "AND (? IS NULL OR time_created <= ?) ORDER BY time_created",
+            (str(git_root), int(since.timestamp() * 1000), limit, limit)).fetchall()
         for sid, model, created, updated in sessions:
             prompt = first_text(conn, sid)
             start, end = from_millis(created), from_millis(updated)

@@ -63,6 +63,11 @@ class ClaudeStreamTests(unittest.TestCase):
         self.log()
         self.assertEqual(review_streams.claude_candidates(self.project, START + timedelta(seconds=1)), [])
 
+    def test_candidates_after_until_are_ignored(self):
+        self.log()
+        self.assertEqual(len(review_streams.claude_candidates(self.project, START, START)), 1)
+        self.assertEqual(review_streams.claude_candidates(self.project, START, START - timedelta(seconds=1)), [])
+
     def test_stream_yields_text_reasoning_and_tool_blocks(self):
         path = self.log(blocks=[
             {"type": "thinking", "thinking": "hmm"},
@@ -133,6 +138,13 @@ class OpencodeStreamTests(unittest.TestCase):
         self.assertEqual(found[0].digest, review_streams.prompt_digest(REVIEW))
         self.assertEqual(found[0].source, self.db)
         self.assertEqual(review_streams.opencode_candidates(self.project, START + timedelta(seconds=1), self.db), [])
+
+    def test_candidates_after_until_are_ignored(self):
+        self.session("s1")
+        since = START - timedelta(hours=1)
+        self.assertEqual(len(review_streams.opencode_candidates(self.project, since, self.db, START)), 1)
+        self.assertEqual(
+            review_streams.opencode_candidates(self.project, since, self.db, START - timedelta(seconds=1)), [])
 
     def test_candidates_skip_malformed_rows(self):
         self.session("bad-model", model="not json")

@@ -71,3 +71,20 @@ def add_part(conn, sid, message_id, part_id, data, t_ms, role="assistant"):
                  (part_id, message_id, sid, created[0] if created else t_ms, t_ms, json.dumps(data)))
     conn.execute("UPDATE session SET time_updated = max(time_updated, ?) WHERE id = ?", (t_ms, sid))
     conn.commit()
+
+
+def temp_run(tmpdir, suffix, *, prompt, plan_ids, reports={}, errors={}, lane_results={}):
+    """Create a GSD review run directory ``gsd-review-<suffix>`` under tmpdir."""
+    run = Path(tmpdir) / f"gsd-review-{suffix}"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "gsd-review-prompt.md").write_text(prompt, encoding="utf-8")
+    manifest = "".join(f"- {plan}\n" for plan in plan_ids)
+    (run / ".plans-manifest.md").write_text(
+        f"## Plan Coverage Manifest\n\nTotal plans: {len(plan_ids)}\n\n{manifest}", encoding="utf-8")
+    for name, text in reports.items():
+        (run / f"gsd-review-{name}.md").write_text(text, encoding="utf-8")
+    for name, text in errors.items():
+        (run / f"gsd-review-{name}.err").write_text(text, encoding="utf-8")
+    for name, result in lane_results.items():
+        (run / f"gsd-review-lane-result-{name}.json").write_text(json.dumps(result), encoding="utf-8")
+    return run
