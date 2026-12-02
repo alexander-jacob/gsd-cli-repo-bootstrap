@@ -224,9 +224,211 @@ def scan_live(root: Path, now: datetime | None = None) -> list[ReviewRun]:
     return sorted(runs, key=lambda r: r.started, reverse=True)
 
 
+PAST_NAME = re.compile(r"(\d{8}T\d{6}Z)-(gsd-review-\w+)")
+ATTACH_WINDOW = timedelta(hours=1)
+
+
+@dataclass
+class Listing:
+    phase: str | None
+    fell_back: bool
+    live: list[ReviewRun]
+    stale: list[ReviewRun]
+    past: list[ReviewRun]
+
+
+def normalise_phase(phase: str) -> str:
+    head, dot, rest = str(phase).strip().partition(".")
+    return head.zfill(2) + dot + rest
+
+
+def unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def frontmatter(text: str) -> dict:
+    """Parse the leading `---` block: scalars, `[a, b]` lists and one level of maps."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    data: dict = {}
+    current: dict | None = None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if not line.strip() or line.lstrip().startswith("#") or ":" not in line:
+            continue
+        key, _, value = line.strip().partition(":")
+        key, value = unquote(key), value.strip()
+        if line[0] in " \t" and current is not None:
+            current[key] = unquote(value)
+        elif value == "":
+            current = data[key] = {}
+        else:
+            current = None
+            if value.startswith("[") and value.endswith("]"):
+                data[key] = [unquote(v) for v in value[1:-1].split(",") if v.strip()]
+            else:
+                data[key] = unquote(value)
+    return data
+
+
+def current_phase(root: Path) -> str | None:
+    try:
+        text = (root / ".planning" / "STATE.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    value = frontmatter(text).get("current_phase")
+    return value if isinstance(value, str) and value else None
+
+
+def phase_dir(root: Path, phase: str) -> Path | None:
+    name = glob.escape(normalise_phase(phase))
+    phases = root / ".planning" / "phases"
+    try:
+        for pattern in (f"{name}-*", name):
+            for found in sorted(phases.glob(pattern)):
+                if found.is_dir():
+                    return found
+    except OSError:
+        return None
+    return None
+
+
+def parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), value.strip())
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def reviews_md_of(directory: Path) -> tuple[Path, dict, datetime] | None:
+    """The phase's REVIEWS.md with its frontmatter and review time."""
+    try:
+        path = next(iter(sorted(directory.glob("*-REVIEWS.md"))), None)
+        if path is None:
+            return None
+        meta = frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        return path, meta, parse_time(meta.get("reviewed_at")) or moment(path)
+    except OSError:
+        return None
+
+
+def past_reviewers(directory: Path, review: dict | None, models: dict) -> list[Reviewer]:
+    instances = review["instances"] if review else {}
+    reviewers = []
+    for name in expected_names(directory, review):
+        report, error = directory / f"gsd-review-{name}.md", directory / f"gsd-review-{name}.err"
+        report, error = (report if report.is_file() else None), (error if error.is_file() else None)
+        if report is None and error is None:
+            continue
+        stub = report is None or any(
+            m in report.read_text(encoding="utf-8", errors="replace") for m in STUB_MARKERS)
+        model = lane_model(read_lane(directory, name)) or models.get(name)
+        reviewers.append(Reviewer(name, instances.get(name, {}).get("cli"),
+                                  model if isinstance(model, str) else None,
+                                  "failed" if stub else "done", report, error))
+    return reviewers
+
+
+def past_runs(root: Path, phase: str) -> list[ReviewRun]:
+    folder = phase_dir(root, phase)
+    if folder is None:
+        return []
+    try:
+        entries = [(m, e) for e in (folder / ".review-diagnostics").iterdir()
+                   if e.is_dir() and (m := PAST_NAME.fullmatch(e.name))]
+    except OSError:
+        return []
+    stamps = {e: datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+              for m, e in entries}
+    attached, owner = reviews_md_of(folder), None
+    if attached is not None and stamps:
+        near = min(stamps.items(), key=lambda item: (abs(item[1] - attached[2]), -item[1].timestamp()))
+        if abs(near[1] - attached[2]) <= ATTACH_WINDOW:
+            owner = near[0]
+    review = read_review_config(root)
+    runs = []
+    for match, entry in entries:
+        mine = attached if entry == owner else None
+        models = mine[1].get("models") if mine else None
+        try:
+            reviewers = past_reviewers(entry, review, models if isinstance(models, dict) else {})
+        except OSError:
+            continue
+        runs.append(ReviewRun(match.group(2), "past", folder.name.split("-")[0], stamps[entry],
+                              entry, reviewers, mine[0] if mine else None))
+    return sorted(runs, key=lambda r: r.started, reverse=True)
+
+
+def phase_names(root: Path) -> list[str]:
+    try:
+        return sorted(d.name.split("-")[0] for d in (root / ".planning" / "phases").iterdir()
+                      if d.is_dir())
+    except OSError:
+        return []
+
+
+def past_run_for(root: Path, key: str, phase: str | None) -> ReviewRun | None:
+    for name in [phase] if phase else phase_names(root):
+        for run in past_runs(root, name):
+            if run.key == key:
+                return run
+    return None
+
+
+def attach_reviews_md(run: ReviewRun, root: Path) -> None:
+    """A live run gets the phase's REVIEWS.md once it was written after the run began."""
+    folder = phase_dir(root, run.phase) if run.phase else None
+    found = reviews_md_of(folder) if folder else None
+    if found is not None and found[2] > run.started:
+        run.reviews_md = found[0]
+
+
+def newest_stamp_phase(root: Path) -> str | None:
+    best = None
+    for name in phase_names(root):
+        folder = phase_dir(root, name)
+        try:
+            stamps = [m.group(1) for e in (folder / ".review-diagnostics").iterdir()
+                      if (m := PAST_NAME.fullmatch(e.name))]
+        except OSError:
+            continue
+        if stamps and (best is None or max(stamps) > best[0]):
+            best = (max(stamps), name)
+    return best[1] if best else None
+
+
+def scan(root: Path, phase: str | None = None, now: datetime | None = None) -> Listing:
+    phase = phase or current_phase(root)
+    phase = normalise_phase(phase) if phase else None
+    past = past_runs(root, phase) if phase else []
+    fell_back = False
+    if not past:
+        other = newest_stamp_phase(root)
+        if other is not None:
+            phase, past, fell_back = other, past_runs(root, other), True
+    keys = {r.key for r in past}
+    live, stale = [], []
+    for run in scan_live(root, now):
+        attach_reviews_md(run, root)
+        if run.kind == "live":
+            live.append(run)
+        elif run.key not in keys:
+            stale.append(run)
+    return Listing(phase, fell_back, live, stale, past)
+
+
 def refresh(run: ReviewRun, root: Path, now: datetime | None = None) -> ReviewRun:
-    """Re-evaluate one run. A run that no longer belongs here or whose directory is gone
-    is returned as "stale" (Task 4 hands vanished runs over to past runs)."""
+    """Re-evaluate one run. A vanished temp directory hands over to its diagnostics copy;
+    without one (or when the run no longer belongs here) it stays "stale"."""
     now = now or datetime.now(timezone.utc)
     try:
         started, _, until = run_window(run.directory)
@@ -234,7 +436,18 @@ def refresh(run: ReviewRun, root: Path, now: datetime | None = None) -> ReviewRu
         again = read_run(run.directory, root, read_review_config(root), pool, now)
     except OSError:
         again = None
-    if again is None:
-        run.kind = "stale"
-        return run
-    return again
+    if again is not None:
+        attach_reviews_md(again, root)
+        return again
+    if not run.directory.exists():
+        past = past_run_for(root, run.key, run.phase)
+        if past is not None:
+            old = {r.name: r for r in run.reviewers}
+            for reviewer in past.reviewers:
+                before = old.get(reviewer.name)
+                if before is not None:
+                    reviewer.model = reviewer.model or before.model
+                    reviewer.cli = reviewer.cli or before.cli
+            return past
+    run.kind = "stale"
+    return run

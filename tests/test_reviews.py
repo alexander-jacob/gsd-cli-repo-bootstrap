@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -184,6 +185,152 @@ class LiveRunTests(unittest.TestCase):
         (run.directory / "gsd-review-gemini-review.md").write_text("done", encoding="utf-8")
         again = reviews.refresh(run, self.project, NOW)
         self.assertEqual(self.states(again)["gemini-review"], "done")
+
+
+REVIEWS_MD = """---
+phase: "06.47"
+reviewers: [fable-review, grok-review, gemini-review]
+reviewed_at: %s
+cycle: 3
+plan_commit: "afe2273"
+models:
+  fable-review: "claude-fable-5-1 (reasoning=high)"
+  grok-review: "openrouter/x-ai/grok-4.7 (reasoning=high)"
+model_sources:
+  fable-review: "pinned"
+---
+
+# Reviews
+"""
+
+
+class PastRunTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.tmp, self.project = base / "tmp", base / "project"
+        self.phase = self.project / ".planning" / "phases" / "06.47-thing"
+        for folder in (self.tmp, self.phase):
+            folder.mkdir(parents=True)
+        (self.project / ".planning" / "config.json").write_text(json.dumps(
+            {"review": {"reviewer_instances": INSTANCES, "default_reviewers": DEFAULTS}}), encoding="utf-8")
+        patcher = mock.patch.dict(os.environ, {"HOME": str(base / "home"), "TMPDIR": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def diagnostics(self, stamp, suffix="abc123", phase=None, **files):
+        folder = (phase or self.phase) / ".review-diagnostics" / f"{stamp}-gsd-review-{suffix}"
+        folder.mkdir(parents=True)
+        for name, text in files.items():
+            (folder / name).write_text(text, encoding="utf-8")
+        return folder
+
+    def test_normalise_phase(self):
+        self.assertEqual(reviews.normalise_phase("7"), "07")
+        self.assertEqual(reviews.normalise_phase("6.9"), "06.9")
+        self.assertEqual(reviews.normalise_phase("06.47"), "06.47")
+
+    def test_current_phase_from_state_frontmatter(self):
+        state = self.project / ".planning" / "STATE.md"
+        state.write_text("---\ncurrent_phase: 7\n---\n", encoding="utf-8")
+        self.assertEqual(reviews.current_phase(self.project), "7")
+        state.write_text('---\ncurrent_phase: "06.47"\n---\n', encoding="utf-8")
+        self.assertEqual(reviews.current_phase(self.project), "06.47")
+
+    def test_phase_dir_lookup(self):
+        self.assertEqual(reviews.phase_dir(self.project, "6.47"), self.phase)
+        self.assertIsNone(reviews.phase_dir(self.project, "7"))
+
+    def test_frontmatter_parses_lists_and_maps(self):
+        fm = reviews.frontmatter(REVIEWS_MD % "2026-11-04T09:54:52.865522+00:00")
+        self.assertEqual(fm["phase"], "06.47")
+        self.assertEqual(fm["reviewers"], ["fable-review", "grok-review", "gemini-review"])
+        self.assertEqual(fm["models"]["grok-review"], "openrouter/x-ai/grok-4.7 (reasoning=high)")
+        self.assertEqual(fm["model_sources"], {"fable-review": "pinned"})
+        self.assertEqual(fm["cycle"], "3")
+
+    def test_past_runs_newest_first_with_states(self):
+        self.diagnostics("20261104T091502Z", "old", **{"gsd-review-fable-review.md": "# ok"})
+        self.diagnostics("20261104T095452Z", "new", **{
+            "gsd-review-fable-review.md": "review did not run: prompt exceeds the limit",
+            "gsd-review-grok-review.err": "boom",
+            "gsd-review-gemini-review.md": "# fine",
+            "gsd-review-source-grounding.md": "helper"})
+        runs = reviews.past_runs(self.project, "6.47")
+        self.assertEqual([r.key for r in runs], ["gsd-review-new", "gsd-review-old"])
+        self.assertEqual(runs[0].kind, "past")
+        self.assertEqual(runs[0].started, datetime(2026, 11, 4, 9, 54, 52, tzinfo=timezone.utc))
+        self.assertEqual({r.name: r.state for r in runs[0].reviewers},
+                         {"fable-review": "failed", "grok-review": "failed", "gemini-review": "done"})
+        self.assertEqual({r.name: r.state for r in runs[1].reviewers}, {"fable-review": "done"})
+
+    def test_reviews_md_attached_to_nearest_run(self):
+        self.diagnostics("20261104T091502Z", "old", **{"gsd-review-fable-review.md": "# ok"})
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        (self.phase / "06.47-REVIEWS.md").write_text(
+            REVIEWS_MD % "2026-11-04T09:54:52.865+00:00", encoding="utf-8")
+        new, old = reviews.past_runs(self.project, "06.47")
+        self.assertIsNone(old.reviews_md)
+        self.assertEqual(new.reviews_md.name, "06.47-REVIEWS.md")
+        self.assertEqual(new.reviewers[0].model, "claude-fable-5-1 (reasoning=high)")
+        self.assertIsNone(old.reviewers[0].model)
+
+    def test_reviews_md_older_than_hour_not_attached(self):
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        (self.phase / "06.47-REVIEWS.md").write_text(
+            REVIEWS_MD % "2026-11-04T08:30:00+00:00", encoding="utf-8")
+        run = reviews.past_runs(self.project, "06.47")[0]
+        self.assertIsNone(run.reviews_md)
+        self.assertIsNone(run.reviewers[0].model)
+
+    def test_past_models_never_from_policy(self):
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-grok-review.md": "# ok"})
+        reviewer = reviews.past_runs(self.project, "06.47")[0].reviewers[0]
+        self.assertIsNone(reviewer.model)
+        self.assertEqual(reviewer.cli, "opencode")
+
+    def test_lane_result_model_wins(self):
+        self.diagnostics("20261104T095452Z", "new", **{
+            "gsd-review-fable-review.md": "# ok",
+            "gsd-review-lane-result-fable-review.json": json.dumps(OK)})
+        self.assertEqual(reviews.past_runs(self.project, "06.47")[0].reviewers[0].model,
+                         "claude-fable-5-2 (reasoning=high)")
+
+    def test_past_run_for(self):
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        self.assertEqual(reviews.past_run_for(self.project, "gsd-review-new", None).key, "gsd-review-new")
+        self.assertIsNone(reviews.past_run_for(self.project, "gsd-review-zzz", "06.47"))
+
+    def test_scan_falls_back_to_latest_reviewed_phase(self):
+        (self.project / ".planning" / "STATE.md").write_text("---\ncurrent_phase: 7\n---\n", encoding="utf-8")
+        (self.project / ".planning" / "phases" / "07-next").mkdir()
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        listing = reviews.scan(self.project, now=NOW)
+        self.assertEqual((listing.phase, listing.fell_back), ("06.47", True))
+        self.assertEqual(len(listing.past), 1)
+
+    def test_scan_uses_current_phase_when_it_has_runs(self):
+        (self.project / ".planning" / "STATE.md").write_text("---\ncurrent_phase: 6.47\n---\n", encoding="utf-8")
+        self.diagnostics("20261104T095452Z", "new", **{"gsd-review-fable-review.md": "# ok"})
+        listing = reviews.scan(self.project, now=NOW)
+        self.assertEqual((listing.phase, listing.fell_back, listing.live, listing.stale),
+                         ("06.47", False, [], []))
+
+    def test_refresh_hands_over_to_diagnostics(self):
+        run = temp_run(self.tmp, "abc123", prompt=PROMPT, plan_ids=PLANS,
+                       reports={"fable-review": "# ok"})
+        for plan in PLANS:
+            (self.phase / f"{plan}-PLAN.md").write_text("plan", encoding="utf-8")
+        live = reviews.scan_live(self.project, datetime.now(timezone.utc))[0]
+        live.reviewers[0].model = "claude-fable-5-2"
+        shutil.rmtree(run)
+        self.assertEqual(reviews.refresh(live, self.project).kind, "stale")
+        self.diagnostics("20261104T095452Z", "abc123", **{"gsd-review-fable-review.md": "# ok"})
+        again = reviews.refresh(live, self.project)
+        self.assertEqual((again.kind, again.key), ("past", "gsd-review-abc123"))
+        fable = again.reviewers[0]
+        self.assertEqual((fable.model, fable.cli), ("claude-fable-5-2", "claude"))
 
 
 if __name__ == "__main__":
