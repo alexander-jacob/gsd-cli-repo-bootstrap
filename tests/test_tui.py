@@ -305,6 +305,59 @@ class ReviewAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("l")
             await self.wait_for(pilot, lambda: reader.markdown_source == "# Live report")
 
+    async def test_past_run_logs_matched_once(self):
+        self.diagnostics(**{"gsd-review-fable-review.md": "# Fable report",
+                            "gsd-review-grok-review.err": "grok crashed"})
+        self.past_log("c1", 49, "# Fable report")
+        app = self.app()
+        with mock.patch.object(tui.reviews, "match_past_logs", wraps=tui.reviews.match_past_logs) as match:
+            async with app.run_test() as pilot:
+                reader = await self.open_first_run(pilot, app)
+                await pilot.press("right")
+                await self.wait_for(pilot, lambda: "grok crashed" in reader.markdown_source)
+                await pilot.press("left")
+                await self.wait_for(pilot, lambda: reader.markdown_source == "# Fable report")
+                await pilot.press("r")
+                await pilot.press("l")
+                await self.wait_for(pilot, lambda: "Log matched" not in reader.markdown_source
+                                    and reader.markdown_source != "# Fable report")
+                await pilot.pause(0.2)
+        self.assertEqual(match.call_count, 1)
+
+    async def test_matching_failure_keeps_report_and_surfaces_on_l(self):
+        self.diagnostics(**{"gsd-review-fable-review.md": "# Fable report"})
+        app = self.app()
+        with mock.patch.object(tui.reviews, "match_past_logs", side_effect=RuntimeError("bad log")):
+            async with app.run_test() as pilot:
+                reader = await self.open_first_run(pilot, app)
+                await self.wait_for(pilot, lambda: reader.markdown_source == "# Fable report")
+                self.assertNotIn("refresh failed", reader.title_text)
+                await pilot.press("l")
+                await self.wait_for(pilot, lambda: "refresh failed" in reader.title_text)
+                self.assertTrue(app.is_running)
+
+    async def test_opencode_log_matched_again_on_l(self):
+        self.diagnostics(**{"gsd-review-grok-review.md": "# Grok report"})
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: reader.markdown_source.startswith("No session log found"))
+            db = self.data / "opencode" / "opencode.db"
+            db.parent.mkdir(parents=True)
+            conn = opencode_db_fixture(db)
+            self.addCleanup(conn.close)
+            start = int(datetime(2026, 11, 4, 9, 49, tzinfo=timezone.utc).timestamp() * 1000)
+            add_opencode_session(conn, "s1", self.project, {"id": "x-ai/grok-4.7", "providerID": "openrouter"},
+                                 start, PROMPT)
+            add_part(conn, "s1", "m1", "p1", {"type": "text", "text": "# Grok report"}, start + 1000)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: reader.markdown_source == "# Grok report")
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: reader.markdown_source == "# Grok report"
+                                and reader.selected in reader.log_tabs)
+            self.assertIn("p1", [b.key for b in next(iter(reader.streams.values()))[1].blocks])
+
     async def test_reader_switches_to_diagnostics_when_temp_run_disappears(self):
         run = self.live_run("abc123")
         app = self.app()

@@ -564,6 +564,42 @@ class PastLogTests(unittest.TestCase):
             self.assertIsNone(matched[name].candidate)
             self.assertIsNone(matched[name].log_verified)
 
+    def test_unknown_model_single_session_is_checked_and_claims_are_exclusive(self):
+        self.past("20261104T095400Z", "new", {
+            "grok-review": "# Grok\n\nGrok finding.",
+            "gemini-review": "review did not run: prompt exceeds the limit"})
+        self.opencode("grok", GROK, at(9, 50), ["# Grok\n\nGrok finding."])
+        matched = self.match(self.runs()["gsd-review-new"])
+        self.assertEqual((matched["grok-review"].candidate.session_id, matched["grok-review"].log_verified),
+                         ("grok", True))
+        self.assertEqual((matched["gemini-review"].candidate, matched["gemini-review"].log_verified),
+                         (None, None))
+
+    def test_unknown_model_single_foreign_session_is_unverified(self):
+        self.past("20261104T095400Z", "new", {"gemini-review": "# Gemini\n\nNot in the log."})
+        self.opencode("other", GROK, at(9, 50), ["Something else."])
+        gemini = self.match(self.runs()["gsd-review-new"])["gemini-review"]
+        self.assertEqual((gemini.candidate.session_id, gemini.log_verified), ("other", False))
+
+    def test_same_cli_and_model_reviewers_get_their_own_sessions(self):
+        model = "openrouter/google/gemini-3"
+        self.past("20261104T095400Z", "new", {"grok-review": "# First report", "gemini-review": "# Second report"},
+                  {"grok-review": model, "gemini-review": model})
+        self.opencode("s1", GEMINI, at(9, 45), ["# First report"])
+        self.opencode("s2", GEMINI, at(9, 46), ["# Second report"])
+        matched = self.match(self.runs()["gsd-review-new"])
+        self.assertEqual({n: (r.candidate.session_id, r.log_verified) for n, r in matched.items()},
+                         {"grok-review": ("s1", True), "gemini-review": ("s2", True)})
+
+    def test_stub_report_skips_containment_reads(self):
+        self.past("20261104T095400Z", "new", {"gemini-review": "failed or returned empty output"},
+                  {"gemini-review": "openrouter/google/gemini-3"})
+        self.opencode("first", GEMINI, at(9, 45), ["failed or returned empty output"])
+        self.opencode("retry", GEMINI, at(9, 50), ["Two."])
+        with mock.patch.object(reviews, "session_text", side_effect=AssertionError):
+            gemini = self.match(self.runs()["gsd-review-new"])["gemini-review"]
+        self.assertEqual((gemini.candidate.session_id, gemini.log_verified), ("retry", False))
+
 
 if __name__ == "__main__":
     unittest.main()

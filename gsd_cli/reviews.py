@@ -28,8 +28,8 @@ class Reviewer:
     report: Path | None
     error: Path | None
     candidate: Candidate | None = None
-    # None: no log; True: the only candidate or its text holds the report; False: the
-    # newest of several candidates, none of which holds the report.
+    # None: no log; True: its text holds the report, or the only session of the
+    # reviewer's known model; False: picked by time alone (see reviews.assign_logs).
     log_verified: bool | None = None
 
 
@@ -548,8 +548,8 @@ def squeezed(text: str) -> str:
     return "".join(text.split())
 
 
-def holds_report(candidate: Candidate, report: str) -> bool:
-    """Whether the session's assistant text contains the report, ignoring whitespace."""
+def session_text(candidate: Candidate) -> str:
+    """A session's assistant text with all whitespace removed, for the report check."""
     if candidate.cli == "opencode":
         stream = OpencodeStream(candidate.source, candidate.session_id)
         try:
@@ -559,28 +559,63 @@ def holds_report(candidate: Candidate, report: str) -> bool:
     else:
         stream = ClaudeStream(candidate.source)
         stream.poll()
-    return report in squeezed(stream_text(stream))
+    return squeezed(stream_text(stream))
 
 
-def pick_log(reviewer: Reviewer, candidates: list[Candidate]) -> tuple[Candidate | None, bool | None]:
-    mine = sorted((c for c in candidates if c.cli == reviewer.cli
+def own_candidates(reviewer: Reviewer, candidates: list[Candidate]) -> list[Candidate]:
+    """Sessions of the reviewer's CLI and model (CLI only when the model is unknown), oldest first."""
+    return sorted((c for c in candidates if c.cli == reviewer.cli
                    and (reviewer.model is None or same_model(reviewer.model, c.model))),
                   key=lambda c: c.start)
-    if not mine:
-        return None, None
-    if len(mine) == 1:
-        return mine[0], True
-    report = None
-    if reviewer.report is not None:
-        try:
-            report = squeezed(reviewer.report.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            report = None
-    if report:
-        for candidate in reversed(mine):
-            if holds_report(candidate, report):
-                return candidate, True
-    return mine[-1], False
+
+
+def checkable_report(reviewer: Reviewer) -> str | None:
+    """The report without whitespace, or None when there is none or it is a GSD stub,
+    whose text never appears in a session."""
+    if reviewer.report is None:
+        return None
+    try:
+        if has_stub_marker(reviewer.report):
+            return None
+        report = squeezed(reviewer.report.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    return report or None
+
+
+def assign_logs(reviewers: list[Reviewer], candidates: list[Candidate]) -> None:
+    """Give each reviewer at most one session; no session goes to two reviewers. First,
+    sessions whose text contains a reviewer's report (newest first) are verified matches.
+    Then, from what remains, a reviewer of known model with exactly one session of its
+    own gets it as verified; otherwise the newest remaining one, unverified. Reviewers of
+    unknown model pick last."""
+    texts: dict[tuple[str, str], str] = {}
+
+    def text(candidate: Candidate) -> str:
+        key = (candidate.cli, candidate.session_id)
+        if key not in texts:
+            texts[key] = session_text(candidate)
+        return texts[key]
+
+    claimed: set[tuple[str, str]] = set()
+    pools = {r.name: own_candidates(r, candidates) for r in reviewers}
+    for reviewer in reviewers:
+        report = checkable_report(reviewer)
+        if report is None:
+            continue
+        for candidate in reversed(pools[reviewer.name]):
+            if (candidate.cli, candidate.session_id) not in claimed and report in text(candidate):
+                reviewer.candidate, reviewer.log_verified = candidate, True
+                claimed.add((candidate.cli, candidate.session_id))
+                break
+    for reviewer in sorted(reviewers, key=lambda r: r.model is None):
+        if reviewer.candidate is not None:
+            continue
+        free = [c for c in pools[reviewer.name] if (c.cli, c.session_id) not in claimed]
+        if free:
+            reviewer.candidate = free[-1]
+            reviewer.log_verified = reviewer.model is not None and len(pools[reviewer.name]) == 1
+            claimed.add((free[-1].cli, free[-1].session_id))
 
 
 def match_past_logs(root: Path, run: ReviewRun, previous: datetime | None) -> ReviewRun:
@@ -589,10 +624,10 @@ def match_past_logs(root: Path, run: ReviewRun, previous: datetime | None) -> Re
     run's stamp. Reviewers that already know their session keep it."""
     since, until = previous or run.started - PAST_LOG_LOOKBACK, run.started
     reviewers = [replace(r) for r in run.reviewers]
-    if any(r.candidate is None and r.cli in ("claude", "opencode") for r in reviewers):
+    open_ = [r for r in reviewers if r.candidate is None and r.cli in ("claude", "opencode")]
+    if open_:
         top = git_root(root)
         candidates = claude_candidates(top, since, until) + opencode_candidates(top, since, None, until)
-        for reviewer in reviewers:
-            if reviewer.candidate is None and reviewer.cli in ("claude", "opencode"):
-                reviewer.candidate, reviewer.log_verified = pick_log(reviewer, candidates)
+        known = {(r.candidate.cli, r.candidate.session_id) for r in reviewers if r.candidate}
+        assign_logs(open_, [c for c in candidates if (c.cli, c.session_id) not in known])
     return replace(run, reviewers=reviewers)

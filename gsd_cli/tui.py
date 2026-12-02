@@ -198,7 +198,7 @@ class ReaderScreen(Screen):
         Binding("left", "tab(-1)", "Tab", key_display="←/→", priority=True),
         Binding("right", "tab(1)", "Tab", show=False, priority=True),
         Binding("r", "reasoning", "Reasoning/tools"),
-        Binding("l", "log", "log/report"),
+        Binding("l", "log", "Log/report"),
         Binding("f", "follow", "Follow"),
     ]
 
@@ -339,10 +339,28 @@ class ReaderScreen(Screen):
         if refresh:
             run = reviews.refresh(run, self.app.root)
         if run.kind == "past":
-            if run.key not in self._matched:
-                self._matched[run.key] = reviews.match_past_logs(self.app.root, run, reviews.previous_stamp(run))
-            run = self._matched[run.key]
+            run = self.matched(run, selected, log)
         return run, self.source(run, selected, reasoning, log)
+
+    def matched(self, run: reviews.ReviewRun, selected: str | None, log: bool) -> reviews.ReviewRun:
+        """The past run with its session logs, matched once per run key. Matched again when
+        a log is asked for an opencode reviewer that found none: an opencode lookup error
+        looks like an empty result. A matching error only surfaces in the log view; the
+        report view falls back to the unmatched run and the next load retries."""
+        known = self._matched.get(run.key)
+        if known is not None and log:
+            reviewer = next((r for r in known.reviewers if r.name == selected), None)
+            if reviewer is not None and reviewer.cli == "opencode" and reviewer.candidate is None:
+                known = None
+        if known is None:
+            try:
+                known = reviews.match_past_logs(self.app.root, run, reviews.previous_stamp(run))
+            except Exception:
+                if log:
+                    raise
+                return run
+            self._matched[run.key] = known
+        return known
 
     def source(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool,
                log: bool = False) -> str:
