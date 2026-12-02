@@ -262,13 +262,32 @@ class ReviewAppTests(unittest.IsolatedAsyncioTestCase):
             reader = await self.open_first_run(pilot, app)
             await self.wait_for(pilot, lambda: reader.markdown_source == report)
             await pilot.press("l")
+            # The log opens with reasoning and tools shown: its text alone is mostly the report.
             await self.wait_for(pilot, lambda: "Reading the plans first." in reader.markdown_source)
+            self.assertIn("log reasoning", reader.markdown_source)
             self.assertNotIn("Log matched by time", reader.markdown_source)
-            self.assertNotIn("log reasoning", reader.markdown_source)
+            self.assertFalse(reader.follow)
             await pilot.press("r")
-            await self.wait_for(pilot, lambda: "log reasoning" in reader.markdown_source)
+            await self.wait_for(pilot, lambda: "log reasoning" not in reader.markdown_source)
             await pilot.press("l")
             await self.wait_for(pilot, lambda: reader.markdown_source == report)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: "log reasoning" in reader.markdown_source)
+
+    async def test_log_opens_at_the_top(self):
+        report = "# Fable report\n\nAll good."
+        self.diagnostics(**{"gsd-review-fable-review.md": report})
+        self.past_log("c1", 49, "Reading the plans first.\n\n" + "\n\n".join(f"Line {i}." for i in range(200)))
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await self.wait_for(pilot, lambda: reader.markdown_source == report)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: "Line 199." in reader.markdown_source)
+            await pilot.pause(0.3)
+            body = reader.query_one("#reader-body")
+            self.assertGreater(body.max_scroll_y, 0)
+            self.assertEqual(body.scroll_y, 0)
 
     async def test_l_without_log_shows_note(self):
         self.diagnostics(**{"gsd-review-fable-review.md": "# Fable report"})

@@ -297,3 +297,6 @@ tab between report and log.
   the log.
 - Approaches: a separate log tab per reviewer was the alternative; rejected by
   the maintainer in favour of one tab with a toggle.
+- A log opens at its top with reasoning and tool calls shown (`r` hides them).
+  Its text alone is mostly the report itself, and the view used to jump to the
+  end, so the maintainer saw the report again and took the switch for broken.

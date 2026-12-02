@@ -209,6 +209,7 @@ class ReaderScreen(Screen):
         self.show_reasoning = False
         self.log_tabs: set[str] = set()  # tabs showing the session log instead of the report
         self.follow = True
+        self.log_from_top = False  # a log was just opened: show it from its start
         self.loaded = False
         self.markdown_source = ""
         self.title_text = self.heading(run)
@@ -296,7 +297,8 @@ class ReaderScreen(Screen):
         name = self._tab_names.get(event.tab.id)
         if name is not None and name != self.selected:
             self.selected = name
-            self.follow = True
+            self.follow = name not in self.log_tabs
+            self.log_from_top = name in self.log_tabs
             self.schedule(refresh=False)
 
     # Polling
@@ -431,9 +433,15 @@ class ReaderScreen(Screen):
         if source != self.markdown_source or not self.loaded:
             self.markdown_source = source
             await markdown.update(source)
-            if self.follow:
+            if log and self.log_from_top:
+                self.log_from_top = False
+                self.call_after_refresh(self.scroll_to_top)
+            elif self.follow:
                 self.call_after_refresh(self.scroll_to_end)
         self.loaded = True
+
+    def scroll_to_top(self) -> None:
+        self.query_one("#reader-body", ReaderBody).scroll_home(animate=False, immediate=True)
 
     def scroll_to_end(self) -> None:
         if self.follow:
@@ -461,7 +469,12 @@ class ReaderScreen(Screen):
         if reviewer is None or not self.finished(self.run, reviewer):
             return
         self.log_tabs ^= {reviewer.name}
-        self.follow = True
+        opened = reviewer.name in self.log_tabs
+        # A log's text alone is mostly the report: open it from the top with reasoning and
+        # tool calls shown, which hold the reviewer's work.
+        self.show_reasoning = self.show_reasoning or opened
+        self.follow = not opened
+        self.log_from_top = opened
         self.schedule(refresh=False)
 
     def action_follow(self) -> None:
