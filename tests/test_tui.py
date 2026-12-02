@@ -171,6 +171,63 @@ class ReviewAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("right")
             await self.wait_for(pilot, lambda: reader.markdown_source == "Waiting for fable-review to start.")
 
+    def age(self, run, minutes):
+        old = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).timestamp()
+        for path in [run, *run.iterdir()]:
+            os.utime(path, (old, old))
+
+    async def test_codex_reviewer_with_in_progress_lane_stays_live(self):
+        self.review_config(["astra-review"])
+        self.age(self.live_run(lane_texts={"astra-review": ""}), 25)
+        app = self.app()
+        async with app.run_test() as pilot:
+            await self.wait_for(pilot, lambda: getattr(app.screen, "runs", None))
+            self.assertEqual(app.screen.lines[0], "Live")
+            self.assertIn(f"astra {tui.GLYPHS['running']}", app.screen.lines[1])
+            reader = await self.open_first_run(pilot, app)
+            self.assertTrue(any(label.endswith("running") for label in reader.tab_labels()))
+            await self.wait_for(pilot, lambda: reader.markdown_source == CODEX_COPY)
+
+    async def test_claude_reviewer_with_in_progress_lane_streams(self):
+        self.review_config(["fable-review"])
+        self.live_run(lane_texts={"fable-review": ""})
+        self.claude_log([{"type": "text", "text": "Streaming while the lane runs."}])
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await self.wait_for(pilot, lambda: "Streaming while the lane runs." in reader.markdown_source)
+            self.assertTrue(any(label.endswith("running") for label in reader.tab_labels()))
+
+    def test_run_row_leads_with_phase_and_local_time(self):
+        started = datetime(2026, 11, 4, 9, 54, tzinfo=timezone.utc)
+        run = tui.reviews.ReviewRun("gsd-review-abc", "live", "06.47", started, self.tmp, [])
+        row = tui.run_row(run)
+        self.assertTrue(row.startswith(f"06.47  started {started.astimezone():%Y-%m-%d %H:%M}"), row)
+        self.assertIn("gsd-review-abc", row)
+
+    async def test_failed_picker_refresh_keeps_app_running(self):
+        self.live_run()
+        app = self.app()
+        async with app.run_test() as pilot:
+            await self.wait_for(pilot, lambda: getattr(app.screen, "runs", None))
+            picker = app.screen
+            with mock.patch.object(tui.reviews, "scan", side_effect=RuntimeError("bad log")):
+                await self.wait_for(pilot, lambda: "refresh failed" in picker.title_text)
+                self.assertTrue(app.is_running)
+                self.assertEqual(len(picker.runs), 1)
+            await self.wait_for(pilot, lambda: "refresh failed" not in picker.title_text)
+
+    async def test_failed_reader_refresh_keeps_app_running(self):
+        self.live_run()
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            with mock.patch.object(tui.reviews, "refresh", side_effect=RuntimeError("bad log")):
+                await self.wait_for(pilot, lambda: "refresh failed" in reader.title_text)
+                self.assertTrue(app.is_running)
+            await self.wait_for(pilot, lambda: "refresh failed" not in reader.title_text)
+            self.assertEqual(reader.title_text, "gsd-cli / 06.47 / live")
+
     async def test_past_run_shows_reports_and_reviews_md_tab(self):
         self.diagnostics(**{"gsd-review-fable-review.md": "# Fable report\n\nAll good.",
                             "gsd-review-grok-review.err": "grok crashed"})

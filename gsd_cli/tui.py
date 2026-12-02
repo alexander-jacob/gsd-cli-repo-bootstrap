@@ -25,6 +25,7 @@ REVIEWS_TAB = "REVIEWS.md"
 GLYPHS = {"waiting": "·", "running": "▸", "stalled": "‖", "done": "✓", "failed": "✗"}
 KIND_LABELS = {"live": "live", "stale": "not cleaned up", "past": "past"}
 MODEL_SUFFIX = re.compile(r"\s*\([^()]*\)\s*$")
+REFRESH_FAILED = " · refresh failed, retrying"
 
 
 def short_model(value: str | None) -> str:
@@ -61,10 +62,10 @@ def stream_markdown(blocks: list[Block], show_reasoning: bool) -> str:
 
 
 def run_row(run: reviews.ReviewRun) -> str:
-    when = f"{run.started:%Y-%m-%d %H:%M} UTC"
+    when = f"{run.started.astimezone():%Y-%m-%d %H:%M}"
     states = "  ".join(f"{short_name(r.name)} {GLYPHS.get(r.state, '?')}" for r in run.reviewers)
     extra = "  · REVIEWS.md" if run.reviews_md else ""
-    return f"{when}  {run.key}  {states or 'no reviewers'}{extra}"
+    return f"{run.phase or '?'}  started {when}  {states or 'no reviewers'}{extra}  · {run.key}"
 
 
 class RunRow(ListItem):
@@ -80,7 +81,7 @@ class PickerScreen(Screen):
 
     def __init__(self) -> None:
         super().__init__()
-        self.title_text = "gsd-cli / Reviews"
+        self.title_text = self.base_title = "gsd-cli / Reviews"
         self.lines: list[str] = []
         self.runs: list[reviews.ReviewRun] = []
         self.loaded = False
@@ -109,9 +110,18 @@ class PickerScreen(Screen):
     async def reload(self) -> None:
         try:
             listing, current = await self.app.blocking(self.load)
+        except Exception:  # e.g. an unforeseen log shape: keep the last view, retry next tick
+            self.set_title(self.base_title + REFRESH_FAILED)
+            return
+        else:
             await self.show(listing, current)
         finally:
             self._busy = False
+
+    def set_title(self, title: str) -> None:
+        if title != self.title_text:
+            self.title_text = title
+            self.query_one("#picker-title", Static).update(title)
 
     def load(self) -> tuple[reviews.Listing, str | None]:
         root = self.app.root
@@ -131,11 +141,11 @@ class PickerScreen(Screen):
                 rows.extend((run_row(run), run) for run in runs)
         signature = (title, tuple(label for label, _ in rows))
         self.loaded = True
+        self.base_title = title
+        self.set_title(title)
         if signature == self._signature:
             return
         self._signature = signature
-        self.title_text = title
-        self.query_one("#picker-title", Static).update(title)
         view = self.query_one("#run-list", ListView)
         selected = getattr(view.highlighted_child, "run", None)
         selected_key = selected.key if selected else None
@@ -209,6 +219,11 @@ class ReaderScreen(Screen):
     @staticmethod
     def heading(run: reviews.ReviewRun) -> str:
         return f"gsd-cli / {run.phase or 'unknown phase'} / {KIND_LABELS.get(run.kind, run.kind)}"
+
+    def set_title(self, title: str) -> None:
+        if title != self.title_text:
+            self.title_text = title
+            self.query_one("#reader-title", Static).update(title)
 
     def compose(self) -> ComposeResult:
         yield Static(self.title_text, id="reader-title", classes="screen-title", markup=False)
@@ -298,7 +313,12 @@ class ReaderScreen(Screen):
             while self._pending and not self._closed:
                 refresh, self._pending, self._pending_refresh = self._pending_refresh, False, False
                 selected, reasoning = self.selected, self.show_reasoning
-                run, source = await self.app.blocking(self.load, self.run, selected, reasoning, refresh)
+                try:
+                    run, source = await self.app.blocking(self.load, self.run, selected, reasoning, refresh)
+                except Exception:  # keep the last view; the next tick retries
+                    if not self._closed:
+                        self.set_title(self.heading(self.run) + REFRESH_FAILED)
+                    return
                 if self._closed:
                     return
                 await self.apply(run, selected, reasoning, source)
@@ -330,7 +350,9 @@ class ReaderScreen(Screen):
         if reviewer.cli == "codex":
             return CODEX_COPY
         if reviewer.candidate is None:
-            return f"Waiting for {reviewer.name} to start."
+            if reviewer.state == "waiting":
+                return f"Waiting for {reviewer.name} to start."
+            return f"{reviewer.name} has started; its session log has not been found yet."
         stream = self.stream_for(run, reviewer)
         stream.poll()
         return stream_markdown(stream.blocks, reasoning) or f"{reviewer.name} has started; no text yet."
@@ -353,10 +375,7 @@ class ReaderScreen(Screen):
     async def apply(self, run: reviews.ReviewRun, selected: str | None, reasoning: bool,
                     source: str) -> None:
         self.run = run
-        title = self.heading(run)
-        if title != self.title_text:
-            self.title_text = title
-            self.query_one("#reader-title", Static).update(title)
+        self.set_title(self.heading(run))
         await self.sync_tabs()
         if selected != self.selected or reasoning != self.show_reasoning:
             self.schedule(refresh=False)  # the view changed while loading; read it again
