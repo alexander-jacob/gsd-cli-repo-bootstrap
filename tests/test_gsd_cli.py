@@ -1,5 +1,6 @@
 """Smoke tests for gsd-cli; no network or real model calls are made."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -103,6 +104,18 @@ class GsdCliTestCase(GsdCliFixture):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("gsd-cli tui needs the tui extra: pipx install 'gsd-workflow-cli[tui]' "
                       "(or pip install 'gsd-workflow-cli[tui]')", result.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec("textual"), "tui extra not installed")
+    def test_tui_does_not_mask_other_import_errors(self):
+        code = ("import sys; sys.modules['gsd_cli.review_streams'] = None; "
+                "from gsd_cli.cli import main; main()")
+        repo = str(LAUNCHER.parent)
+        env = {**self.env, "PYTHONPATH": os.pathsep.join(filter(None, [repo, self.env.get("PYTHONPATH")]))}
+        result = subprocess.run([sys.executable, "-c", code, "tui"], cwd=self.project, env=env,
+                                capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("needs the tui extra", result.stderr)
+        self.assertIn("gsd_cli.review_streams", result.stderr)
 
     def test_tui_outside_project_fails(self):
         empty = self.root / "empty"

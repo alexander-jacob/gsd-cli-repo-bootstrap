@@ -143,8 +143,23 @@ def tui_command(phase):
     try:
         from . import tui
     except ImportError as exc:
+        if not tui_extra_missing(exc):
+            raise
         raise click.ClickException(TUI_EXTRA_MISSING) from exc
     tui.run_tui(root, phase)
+
+
+def tui_extra_missing(exc: ImportError) -> bool:
+    """Whether an import failure comes from the optional Textual/Rich packages: either
+    one of them is missing, or the failure was raised inside one of them. Any other
+    ImportError (for example a bug in gsd_cli itself) must surface unchanged."""
+    def extra(name: str | None) -> bool:
+        return bool(name) and any(name == top or name.startswith(top + '.') for top in ('textual', 'rich'))
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    raised_in = tb.tb_frame.f_globals.get('__name__') if tb is not None else None
+    return extra(exc.name) or extra(raised_in)
 
 
 def guard_billing(runtime: str, review: dict) -> None:
