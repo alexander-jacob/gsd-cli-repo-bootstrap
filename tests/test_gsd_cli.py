@@ -381,7 +381,7 @@ class GsdCliTestCase(GsdCliFixture):
         before = self.snapshot()
         result = self.run_launcher('check')
         self.assertEqual(result.returncode, 1, result.stderr)
-        for value in ('claude', 'codex', '1.21.0', '1.18.0', 'PASS', 'FAIL', str(self.home / '.codex/gsd-core')):
+        for value in ('claude', 'codex', '1.25.0', '1.18.0', 'PASS', 'FAIL', str(self.home / '.codex/gsd-core')):
             self.assertIn(value, result.stdout)
         self.assertEqual(self.snapshot(), before)
         self.assertFalse(self.log.exists())
@@ -403,7 +403,7 @@ class GsdCliTestCase(GsdCliFixture):
             result = self.run_launcher('codex', 'medium', *extra)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn('1.18.0', result.stderr)
-            self.assertIn('1.21.0', result.stderr)
+            self.assertIn('1.25.0', result.stderr)
             self.assertIn('gsd-cli check codex', result.stderr)
             self.assertEqual(self.snapshot(), before)
             self.assertFalse((self.project / '.planning/.gsd-cli.lock').exists())
@@ -432,7 +432,7 @@ class GsdCliTestCase(GsdCliFixture):
         self.initialize()
         version = self.home / '.codex/gsd-core/VERSION'
         before = self.snapshot()
-        for content in (None, 'invalid', '1.21.0-rc.1'):
+        for content in (None, 'invalid', '1.25.0-rc.1'):
             if content is None:
                 version.unlink()
             else:
@@ -441,7 +441,7 @@ class GsdCliTestCase(GsdCliFixture):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(self.snapshot(), before)
             self.assertFalse(self.log.exists())
-        version.write_text('1.21.0')
+        version.write_text('1.25.0')
         (self.home / '.codex/gsd-core/bin/gsd-tools.cjs').unlink()
         self.assertEqual(self.run_launcher('codex', 'medium').returncode, 1)
         self.assertEqual(self.snapshot(), before)

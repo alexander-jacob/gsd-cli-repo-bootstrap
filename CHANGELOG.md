@@ -28,6 +28,10 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Changed
+
+- The starter policy's `gsd.min_version` is raised from 1.21.0 to 1.25.0, the current GSD release. `gsd-cli init` writes it only into new policies; existing project policies keep their own minimum.
+
 ## [3.1.0](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/tag/v3.1.0) — 2026-12-02
 
 ### Added

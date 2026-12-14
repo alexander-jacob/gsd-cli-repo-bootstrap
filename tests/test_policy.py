@@ -98,7 +98,7 @@ class PolicyTests(unittest.TestCase):
             validate({'schema_version': 1, 'gsd': {'min_version': '1.21.0'}, 'workflows': {}})
 
     def test_required_gsd_minimum(self):
-        self.assertEqual(self.policy['gsd']['min_version'], '1.21.0')
+        self.assertEqual(self.policy['gsd']['min_version'], '1.25.0')
         for value in (None, {}, {'min_version': '1.2'}, {'min_version': True}, {'min_version': '1.20.1', 'on_failure': 'warn'}):
             p = copy.deepcopy(self.policy)
             p['gsd'] = value

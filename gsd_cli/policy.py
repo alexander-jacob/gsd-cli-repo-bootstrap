@@ -102,7 +102,7 @@ def validate(p: dict) -> None:
         raise PolicyError('schema_version: manually convert the version-one policy in gsd-cli.config.json '
                           'to version 2 (see MIGRATION.md)')
     if 'gsd' not in p:
-        raise PolicyError('gsd.min_version is required; add "gsd": {"min_version": "1.21.0"} '
+        raise PolicyError('gsd.min_version is required; add "gsd": {"min_version": "1.25.0"} '
                           'to gsd-cli.config.json, choosing the minimum your project requires')
     if type(p.get('schema_version')) is not int or p['schema_version'] != 2:
         raise PolicyError('schema_version: expected 2')

@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "gsd": {
-    "min_version": "1.21.0"
+    "min_version": "1.25.0"
   },
   "runtimes": {
     "claude": {

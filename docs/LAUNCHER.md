@@ -67,7 +67,7 @@ The complete project policy must include:
 
 ```json
 "gsd": {
-  "min_version": "1.21.0"
+  "min_version": "1.25.0"
 }
 ```
 

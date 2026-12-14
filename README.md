@@ -48,7 +48,7 @@ An agent override can change its model, effort or both. The starter executor and
 
 The launcher merges persistent GSD edits into the tracked default, retaining a private local baseline for conflict detection. A Claude launch also copies covered installed agent definitions to `.claude/agents/`, sets their model and effort frontmatter and maintains exact ignore rules. Preview shows prospective creation, update and cleanup. Codex uses config overrides and leaves those Claude files in place. For conflicts and recovery, see the [launcher reference](docs/LAUNCHER.md#automatic-capture-and-recovery).
 
-The selected GSD installation must satisfy `gsd.min_version` (shipped floor `1.21.0`). Use `gsd-cli check codex` or `gsd-cli check claude` to identify its location. Previews compare the policy to installed GSD resolution. Claude discovery has confirmed the generated project model, but actual Claude subagent effort remains unverified. [Check commands and evidence](docs/checks.md)
+The selected GSD installation must satisfy `gsd.min_version` (shipped floor `1.25.0`). Use `gsd-cli check codex` or `gsd-cli check claude` to identify its location. Previews compare the policy to installed GSD resolution. Claude discovery has confirmed the generated project model, but actual Claude subagent effort remains unverified. [Check commands and evidence](docs/checks.md)
 
 ## Inspection and development
 

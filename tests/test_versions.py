@@ -8,7 +8,7 @@ from unittest import mock
 from gsd_cli.versions import VersionError, check_installation, format_result, parse_version
 
 
-def install_gsd(config_dir, version='1.21.0'):
+def install_gsd(config_dir, version='1.25.0'):
     bundle = config_dir / 'gsd-core'
     (bundle / 'workflows').mkdir(parents=True, exist_ok=True)
     (bundle / 'bin').mkdir(exist_ok=True)
