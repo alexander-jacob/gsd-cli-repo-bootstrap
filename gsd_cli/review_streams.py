@@ -246,6 +246,15 @@ def open_read_only(db: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
 
 
+def table_names(conn: sqlite3.Connection) -> set[str]:
+    return {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+# opencode 1.x keeps sessions in `session`; 2.x writes `session_v2`. A database migrated to 2.x
+# has both, and sessions created before the migration appear in each: the first table wins.
+SESSION_TABLES = ("session", "session_v2")
+
+
 def opencode_candidates(git_root: Path | None, since: datetime, db: Path | None = None,
                         until: datetime | None = None,
                         windows: list[tuple[datetime, datetime]] | None = None,
@@ -261,20 +270,29 @@ def opencode_candidates(git_root: Path | None, since: datetime, db: Path | None 
     conn = None
     try:
         conn = open_read_only(db)
+        tables = table_names(conn)
         limit = None if until is None else int(until.timestamp() * 1000)
         here = str(git_root) if digests is None else None
-        sessions = conn.execute(
-            "SELECT id, model, time_created, time_updated, directory FROM session "
-            "WHERE (? IS NULL OR directory = ?) AND parent_id IS NULL AND time_created >= ? "
-            "AND (? IS NULL OR time_created <= ?) ORDER BY time_created",
-            (here, here, int(since.timestamp() * 1000), limit, limit)).fetchall()
+        sessions, seen = [], set()
+        for table in SESSION_TABLES:
+            if table not in tables:
+                continue
+            for row in conn.execute(
+                    f"SELECT id, model, time_created, time_updated, directory FROM {table} "
+                    "WHERE (? IS NULL OR directory = ?) AND parent_id IS NULL AND time_created >= ? "
+                    "AND (? IS NULL OR time_created <= ?)",
+                    (here, here, int(since.timestamp() * 1000), limit, limit)).fetchall():
+                if row[0] not in seen:
+                    seen.add(row[0])
+                    sessions.append(row)
+        sessions.sort(key=lambda row: (row[2] if isinstance(row[2], int) else 0, str(row[0])))
         for sid, model, created, updated, directory in sessions:
             start, end = from_millis(created), from_millis(updated)
             if start is None or end is None or not in_windows(start, windows):
                 continue
             key = (str(db), sid, created)
             if key not in _opencode_prompts:
-                prompt = first_text(conn, sid)
+                prompt = first_text(conn, sid, tables)
                 if prompt is None:
                     continue  # prompt not written yet; look again next time
                 _opencode_prompts[key] = prompt_digest(prompt) if is_review_prompt(prompt) else None
@@ -290,13 +308,23 @@ def opencode_candidates(git_root: Path | None, since: datetime, db: Path | None 
     return found
 
 
-def first_text(conn: sqlite3.Connection, session_id: str) -> str | None:
-    rows = conn.execute("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id",
-                        (session_id,))
-    for (raw,) in rows:
-        data = json_object(raw)
-        if data and data.get("type") == "text" and isinstance(data.get("text"), str):
-            return data["text"]
+def first_text(conn: sqlite3.Connection, session_id: str, tables: set[str] | None = None) -> str | None:
+    """The session's first user text: a 1.x text part, else the 2.x first user message."""
+    tables = table_names(conn) if tables is None else tables
+    if "part" in tables:
+        rows = conn.execute("SELECT data FROM part WHERE session_id = ? ORDER BY time_created, id",
+                            (session_id,))
+        for (raw,) in rows:
+            data = json_object(raw)
+            if data and data.get("type") == "text" and isinstance(data.get("text"), str):
+                return data["text"]
+    if "session_message" in tables:
+        rows = conn.execute("SELECT data FROM session_message WHERE session_id = ? AND type = 'user' "
+                            "ORDER BY seq, id", (session_id,))
+        for (raw,) in rows:
+            data = json_object(raw)
+            if data and isinstance(data.get("text"), str):
+                return data["text"]
     return None
 
 
@@ -312,11 +340,16 @@ def opencode_tool_text(data: dict) -> str:
     state = state if isinstance(state, dict) else {}
     values = state.get("input")
     first = next(iter(values.values()), "") if isinstance(values, dict) else ""
-    return f"{data.get('tool', '')} {state.get('status', '')} {first}"[:TOOL_TEXT_LIMIT]
+    tool = data.get("tool", data.get("name", ""))  # 1.x parts name it `tool`, 2.x `name`
+    return f"{tool} {state.get('status', '')} {first}"[:TOOL_TEXT_LIMIT]
 
 
 class OpencodeStream:
-    """Follows one opencode session through a read-only database connection."""
+    """Follows one opencode session through a read-only database connection.
+
+    1.x writes one `part` row per block. 2.x writes `session_part` rows keyed by message and
+    ordinal; a session migrated from 1.x keeps its `part` rows, and its 2.x messages carry the
+    same blocks inline as `content`, read only when the session has no `part` rows."""
 
     def __init__(self, db: Path, session_id: str):
         self.db = db
@@ -324,30 +357,91 @@ class OpencodeStream:
         self.blocks: list[Block] = []
         self.updated: datetime | None = None
         self._conn: sqlite3.Connection | None = None
-        self._last_seen = -1
+        self._tables: set[str] | None = None
+        self._last_seen = -1  # 1.x part.time_updated
+        self._last_part = -1  # 2.x session_part.time_updated
+        self._last_message = -1  # 2.x session_message.time_updated, for inline content
+        self._has_v1_parts = False
         self._index: dict[str, int] = {}
 
     def poll(self) -> bool:
+        marks = (self._last_seen, self._last_part, self._last_message, self._has_v1_parts)
         try:
             if self._conn is None:
                 self._conn = open_read_only(self.db)
-            rows = self._conn.execute(
+                self._tables = None
+            if self._tables is None or not {"part", "session_part"} & self._tables:
+                self._tables = table_names(self._conn)
+            rows = self.read_rows(self._conn, self._tables)
+        except sqlite3.Error:
+            # Rows read before the failure are dropped, so read them again next time.
+            self._last_seen, self._last_part, self._last_message, self._has_v1_parts = marks
+            self.close()
+            return False
+        changed = False
+        for key, time_updated, raw, assistant in rows:
+            if isinstance(time_updated, int):
+                moment = from_millis(time_updated)
+                if moment and (self.updated is None or moment > self.updated):
+                    self.updated = moment
+            if assistant:
+                changed |= self.apply(key, raw)
+        return changed
+
+    def read_rows(self, conn: sqlite3.Connection, tables: set[str]) -> list[tuple]:
+        """(key, time_updated, block json, from an assistant message) rows of the session."""
+        rows = []
+        if "part" in tables and "message" in tables:
+            found = conn.execute(
                 "SELECT part.id, part.time_updated, part.data, message.data FROM part "
                 "JOIN message ON message.id = part.message_id "
                 "WHERE part.session_id = ? AND part.time_updated >= ? "
                 "ORDER BY part.time_created, part.id", (self.session_id, self._last_seen)).fetchall()
-        except sqlite3.Error:
-            self.close()
-            return False
-        changed = False
-        for part_id, time_updated, raw, message in rows:
+            for part_id, time_updated, raw, message in found:
+                self._has_v1_parts = True
+                if isinstance(time_updated, int):
+                    self._last_seen = max(self._last_seen, time_updated)
+                owner = json_object(message)
+                rows.append((part_id, time_updated, raw, bool(owner) and owner.get("role") == "assistant"))
+        if "session_part" in tables and "session_message" in tables:
+            ordered = []  # (message seq, position, row): parts and inline blocks in message order
+            found = conn.execute(
+                "SELECT session_part.message_id, session_part.ordinal, session_part.time_updated, "
+                "session_part.data, session_message.seq FROM session_part "
+                "JOIN session_message ON session_message.id = session_part.message_id "
+                "WHERE session_part.session_id = ? AND session_part.time_updated >= ? "
+                "AND session_message.type = 'assistant'",
+                (self.session_id, self._last_part)).fetchall()
+            for message_id, ordinal, time_updated, raw, seq in found:
+                if isinstance(time_updated, int):
+                    self._last_part = max(self._last_part, time_updated)
+                ordered.append((seq, ordinal, (f"{message_id}:{ordinal}", time_updated, raw, True)))
+            if not self._has_v1_parts:
+                ordered += self.inline_rows(conn)
+            ordered.sort(key=lambda item: (item[0] if isinstance(item[0], int) else 0,
+                                           item[1] if isinstance(item[1], int) else 0))
+            rows += [row for _, _, row in ordered]
+        return rows
+
+    def inline_rows(self, conn: sqlite3.Connection) -> list[tuple]:
+        """Blocks a 2.x assistant message holds inline (a session migrated from 1.x), as
+        (message seq, position, row) items."""
+        items = []
+        found = conn.execute(
+            "SELECT id, seq, time_updated, data FROM session_message "
+            "WHERE session_id = ? AND type = 'assistant' AND time_updated >= ? "
+            "AND NOT EXISTS (SELECT 1 FROM session_part WHERE session_part.message_id = session_message.id)",
+            (self.session_id, self._last_message)).fetchall()
+        for message_id, seq, time_updated, raw in found:
             if isinstance(time_updated, int):
-                self._last_seen = max(self._last_seen, time_updated)
-                moment = from_millis(time_updated)
-                if moment and (self.updated is None or moment > self.updated):
-                    self.updated = moment
-            changed |= self.apply(part_id, raw, message)
-        return changed
+                self._last_message = max(self._last_message, time_updated)
+            data = json_object(raw)
+            content = data.get("content") if data else None
+            if not isinstance(content, list):
+                continue
+            for position, block in enumerate(content):
+                items.append((seq, position, (f"{message_id}#{position}", time_updated, json.dumps(block), True)))
+        return items
 
     def close(self) -> None:
         if self._conn is not None:
@@ -357,9 +451,9 @@ class OpencodeStream:
                 pass
             self._conn = None
 
-    def apply(self, part_id: str, raw, message) -> bool:
-        owner, data = json_object(message), json_object(raw)
-        if not owner or owner.get("role") != "assistant" or not data:
+    def apply(self, part_id: str, raw) -> bool:
+        data = json_object(raw)
+        if not data:
             return False
         kind = data.get("type")
         if kind in ("text", "reasoning"):

@@ -10,8 +10,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from review_fixtures import (add_opencode_session, add_part, append_claude, assistant_record,
-                             claude_review_log, opencode_db_fixture)
+from review_fixtures import (add_opencode2_message, add_opencode2_part, add_opencode2_session,
+                             add_opencode_session, add_part, append_claude, assistant_record,
+                             claude_review_log, opencode2_db_fixture, opencode_db_fixture)
 from gsd_cli import review_streams
 
 START = datetime(2026, 10, 1, 9, 0, tzinfo=timezone.utc)
@@ -263,6 +264,153 @@ class OpencodeStreamTests(unittest.TestCase):
         self.addCleanup(stream.close)
         self.assertTrue(stream.poll())
         self.assertEqual(stream.blocks[0].text, "ok")
+
+
+class Opencode2StreamTests(unittest.TestCase):
+    """opencode 2.x sessions: session_v2, session_message and streamed session_part rows."""
+    MODEL = {"id": "x-ai/grok-4.7", "providerID": "openrouter", "variant": "high"}
+    T0 = int(START.timestamp() * 1000)
+    SINCE = START - timedelta(hours=1)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.project = self.temp / "project"
+        self.project.mkdir()
+        self.db = self.temp / "opencode.db"
+
+    def open_db(self, **kwargs):
+        self.conn = opencode2_db_fixture(self.db, **kwargs)
+        self.addCleanup(self.conn.close)
+
+    def session(self, sid="s1", **kwargs):
+        args = {"directory": self.project, "model": self.MODEL, "created_ms": self.T0, "prompt": REVIEW, **kwargs}
+        add_opencode2_session(self.conn, sid, args.pop("directory"), args.pop("model"),
+                              args.pop("created_ms"), args.pop("prompt"), **args)
+
+    def part(self, ordinal, data, offset=1000, message_id="m1", sid="s1"):
+        add_opencode2_part(self.conn, sid, message_id, ordinal, data, self.T0 + offset)
+
+    def stream(self, sid="s1"):
+        stream = review_streams.OpencodeStream(self.db, sid)
+        self.addCleanup(stream.close)
+        return stream
+
+    def test_candidates_without_1x_tables_match_directory_and_review_prompt(self):
+        self.open_db()
+        self.session("review")
+        self.session("plain", prompt="Hello")
+        self.session("elsewhere", directory=self.temp / "other")
+        self.session("child", parent_id="review")
+        found = review_streams.opencode_candidates(self.project, self.SINCE, self.db)
+        self.assertEqual([c.session_id for c in found], ["review"])
+        self.assertEqual(found[0].model, "openrouter/x-ai/grok-4.7")
+        self.assertEqual(found[0].start, START)
+        self.assertEqual(found[0].digest, review_streams.prompt_digest(REVIEW))
+        self.assertEqual(found[0].cwd, str(self.project))
+        digest = review_streams.prompt_digest(REVIEW)
+        self.assertEqual([c.session_id for c in review_streams.opencode_candidates(
+            None, self.SINCE, self.db, digests={digest})], ["elsewhere", "review"])
+
+    def test_migrated_session_is_listed_once_and_read_from_1x_parts(self):
+        self.open_db(with_v1=True)
+        add_opencode_session(self.conn, "old", self.project, self.MODEL, self.T0, REVIEW)
+        add_part(self.conn, "old", "m1", "p1", {"type": "text", "text": "Finding 1"}, self.T0 + 1000)
+        # The 2.x migration copies the session and inlines its blocks into the message.
+        self.session("old")
+        add_opencode2_message(self.conn, "old", "m1", "assistant", 1, self.T0 + 1000,
+                              {"content": [{"type": "text", "text": "Finding 1"}]})
+        self.session("new", created_ms=self.T0 + 5000)
+        self.part(0, {"type": "text", "text": "Fresh"}, 6000, message_id="m2", sid="new")
+        found = review_streams.opencode_candidates(self.project, self.SINCE, self.db)
+        self.assertEqual([c.session_id for c in found], ["old", "new"])
+        old = self.stream("old")
+        self.assertTrue(old.poll())
+        self.assertEqual([(b.text, b.key) for b in old.blocks], [("Finding 1", "p1")])
+        new = self.stream("new")
+        self.assertTrue(new.poll())
+        self.assertEqual([b.text for b in new.blocks], ["Fresh"])
+
+    def test_stream_reads_assistant_parts_and_updates_in_place(self):
+        self.open_db()
+        self.session()
+        self.part(0, {"type": "reasoning", "text": "hmm"}, 1000)
+        self.part(1, {"type": "tool", "id": "c1", "name": "read",
+                      "state": {"status": "running", "input": {"path": "a.py"}}}, 2000)
+        stream = self.stream()
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.kind for b in stream.blocks], ["reasoning", "tool"])
+        self.assertEqual(stream.blocks[1].text, "read running a.py")
+        self.assertFalse(stream.poll())
+        self.part(1, {"type": "tool", "id": "c1", "name": "read",
+                      "state": {"status": "completed", "input": {"path": "a.py"}}}, 3000)
+        self.part(0, {"type": "text", "text": "Finding 1"}, 4000, message_id="m2")
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["hmm", "read completed a.py", "Finding 1"])
+        self.assertEqual(stream.updated, START + timedelta(seconds=4))
+        self.assertFalse(stream.poll())
+
+    def test_inline_content_is_read_when_a_message_has_no_parts(self):
+        self.open_db()
+        self.session()
+        add_opencode2_message(self.conn, "s1", "m1", "assistant", 1, self.T0 + 1000,
+                              {"content": [{"type": "reasoning", "text": "hmm"},
+                                           {"type": "tool", "name": "shell",
+                                            "state": {"status": "completed", "input": {"command": "ls"}}},
+                                           "junk", {"type": "text", "text": "Finding 1"}]})
+        add_opencode2_message(self.conn, "s1", "m2", "assistant", 2, self.T0 + 2000,
+                              {"content": [{"type": "text", "text": "duplicate of a part"}]})
+        self.part(0, {"type": "text", "text": "From the part"}, 2000, message_id="m2")
+        add_opencode2_message(self.conn, "s1", "m3", "assistant", 3, self.T0 + 3000, "not json")
+        stream = self.stream()
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks],
+                         ["hmm", "shell completed ls", "Finding 1", "From the part"])
+        self.assertFalse(stream.poll())
+
+    def test_malformed_rows_are_skipped(self):
+        self.open_db()
+        self.session("bad-model", model="not json")
+        add_opencode2_message(self.conn, "bad-model", "bad-model-junk", "user", -1, self.T0, "not json")
+        self.part(0, "not json", 1000, sid="bad-model")
+        self.part(1, {"type": "tool", "name": "read", "state": "oops"}, 2000, sid="bad-model")
+        self.part(2, {"type": "text", "text": "ok"}, 3000, sid="bad-model")
+        found = review_streams.opencode_candidates(self.project, self.SINCE, self.db)
+        self.assertEqual([c.session_id for c in found], ["bad-model"])
+        self.assertIsNone(found[0].model)
+        stream = self.stream("bad-model")
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["read  ", "ok"])
+
+    def test_failed_read_keeps_rows_for_the_next_poll(self):
+        self.open_db(with_v1=True)
+        self.session()
+        self.part(0, {"type": "text", "text": "first"}, 1000)
+        stream = self.stream()
+        self.assertTrue(stream.poll())
+        self.part(0, {"type": "text", "text": "first, revised"}, 2000)
+        self.part(1, {"type": "text", "text": "second"}, 3000)
+        real = review_streams.OpencodeStream.inline_rows
+        with mock.patch.object(review_streams.OpencodeStream, "inline_rows",
+                               side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertFalse(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["first"])
+        self.assertIs(review_streams.OpencodeStream.inline_rows, real)
+        self.assertTrue(stream.poll())
+        self.assertEqual([b.text for b in stream.blocks], ["first, revised", "second"])
+
+    def test_db_is_opened_read_only(self):
+        self.open_db()
+        self.session()
+        self.part(0, {"type": "text", "text": "x"})
+        before = self.db.stat().st_mtime_ns
+        stream = self.stream()
+        stream.poll()
+        stream.poll()
+        with self.assertRaises(sqlite3.OperationalError):
+            stream._conn.execute("INSERT INTO session_v2 VALUES ('z', 'd', NULL, NULL, 1, 1)")
+        self.assertEqual(self.db.stat().st_mtime_ns, before)
 
 
 if __name__ == "__main__":

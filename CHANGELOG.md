@@ -29,6 +29,10 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Fixed
+
+- `gsd-cli tui` finds and follows OpenCode 2.x reviewers. OpenCode 2 records sessions in new database tables (`session_v2`, `session_message`, `session_part`), which the viewer did not read, so OpenCode reviews run after upgrading showed no session log. Sessions from OpenCode 1.x, including those in a database migrated to 2.x, still read as before.
+
 ## [3.1.1](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/tag/v3.1.1) — 2026-12-14
 
 ### Changed

@@ -11,8 +11,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from review_fixtures import (add_opencode_session, add_part, append_claude, assistant_record,
-                             claude_review_log, opencode_db_fixture, temp_run)
+from review_fixtures import (add_opencode2_part, add_opencode2_session, add_opencode_session, add_part,
+                             append_claude, assistant_record, claude_review_log, opencode2_db_fixture,
+                             opencode_db_fixture, temp_run)
 
 HAVE_TEXTUAL = importlib.util.find_spec("textual") is not None
 if HAVE_TEXTUAL:
@@ -376,6 +377,24 @@ class ReviewAppTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: reader.markdown_source == "# Grok report"
                                 and reader.selected in reader.log_tabs)
             self.assertIn("p1", [b.key for b in next(iter(reader.streams.values()))[1].blocks])
+
+    async def test_opencode_2_log_is_found_and_followed(self):
+        self.diagnostics(**{"gsd-review-grok-review.md": "# Grok report"})
+        db = self.data / "opencode" / "opencode.db"
+        db.parent.mkdir(parents=True)
+        conn = opencode2_db_fixture(db)
+        self.addCleanup(conn.close)
+        start = int(datetime(2026, 11, 4, 9, 49, tzinfo=timezone.utc).timestamp() * 1000)
+        add_opencode2_session(conn, "s1", self.project, {"id": "x-ai/grok-4.7", "providerID": "openrouter"},
+                              start, PROMPT)
+        add_opencode2_part(conn, "s1", "m1", 0, {"type": "text", "text": "# Grok report"}, start + 1000)
+        app = self.app()
+        async with app.run_test() as pilot:
+            reader = await self.open_first_run(pilot, app)
+            await pilot.press("l")
+            await self.wait_for(pilot, lambda: reader.markdown_source == "# Grok report"
+                                and reader.selected in reader.log_tabs)
+            self.assertIn("m1:0", [b.key for b in next(iter(reader.streams.values()))[1].blocks])
 
     async def test_reader_switches_to_diagnostics_when_temp_run_disappears(self):
         run = self.live_run("abc123")

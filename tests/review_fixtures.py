@@ -92,3 +92,54 @@ def temp_run(tmpdir, suffix, *, prompt, plan_ids, reports={}, errors={}, lane_re
     for name, text in lane_texts.items():
         (run / f"gsd-review-lane-result-{name}.json").write_text(text, encoding="utf-8")
     return run
+
+
+def opencode2_db_fixture(path, *, with_v1=False):
+    """Create an opencode 2.x database with only the columns the readers query; with_v1
+    keeps the 1.x tables too, as a database migrated from 1.x does."""
+    conn = opencode_db_fixture(path) if with_v1 else sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent_id TEXT, model TEXT,
+                                 time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL,
+                                      seq INTEGER NOT NULL, time_created INTEGER NOT NULL,
+                                      time_updated INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                                   type TEXT NOT NULL, time_created INTEGER NOT NULL,
+                                   time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+                                   PRIMARY KEY (message_id, ordinal));
+    """)
+    conn.commit()
+    return conn
+
+
+def add_opencode2_session(conn, sid, directory, model, created_ms, prompt, *, parent_id=None):
+    """Insert a 2.x session whose first message is the user prompt."""
+    conn.execute("INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?)",
+                 (sid, str(directory), parent_id, json.dumps(model) if isinstance(model, dict) else model,
+                  created_ms, created_ms))
+    add_opencode2_message(conn, sid, f"{sid}-user", "user", 0, created_ms, {"text": prompt})
+
+
+def add_opencode2_message(conn, sid, message_id, kind, seq, t_ms, data):
+    """Insert or replace a session_message row at time t_ms, keeping its creation time."""
+    created = conn.execute("SELECT time_created FROM session_message WHERE id = ?", (message_id,)).fetchone()
+    conn.execute("INSERT OR REPLACE INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (message_id, sid, kind, seq, created[0] if created else t_ms, t_ms,
+                  data if isinstance(data, str) else json.dumps(data)))
+    conn.execute("UPDATE session_v2 SET time_updated = max(time_updated, ?) WHERE id = ?", (t_ms, sid))
+    conn.commit()
+
+
+def add_opencode2_part(conn, sid, message_id, ordinal, data, t_ms, *, seq=1):
+    """Insert or replace a streamed part of an assistant message (created if needed) at t_ms."""
+    if conn.execute("SELECT 1 FROM session_message WHERE id = ?", (message_id,)).fetchone() is None:
+        add_opencode2_message(conn, sid, message_id, "assistant", seq, t_ms, {"content": []})
+    created = conn.execute("SELECT time_created FROM session_part WHERE message_id = ? AND ordinal = ?",
+                           (message_id, ordinal)).fetchone()
+    kind = data.get("type", "") if isinstance(data, dict) else ""
+    conn.execute("INSERT OR REPLACE INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (message_id, sid, ordinal, kind, created[0] if created else t_ms, t_ms,
+                  data if isinstance(data, str) else json.dumps(data)))
+    conn.execute("UPDATE session_v2 SET time_updated = max(time_updated, ?) WHERE id = ?", (t_ms, sid))
+    conn.commit()
