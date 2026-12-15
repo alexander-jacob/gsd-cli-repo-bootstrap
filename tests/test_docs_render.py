@@ -67,6 +67,14 @@ class RenderPageTests(unittest.TestCase):
         page = render_page(self.view('claude', 'high'), ['high'], VERSIONS)   # deep_verify off, plan_check false in defaults
         self.assertRegex(page, r'gsd-behavior-verifier<br/>.*<i>off: workflow.deep_verify</i>"\]:::off')
         self.assertRegex(page, r'gsd-plan-checker<br/>.*<i>off: workflow.plan_check</i>"\]:::off')
+        self.assertRegex(page, r'gsd-assumptions-analyzer<br/>.*'
+                               r'<i>off: workflow.discuss_mode is not assumptions</i>"\]:::off')
+
+    def test_other_agents_of_a_main_command_are_drawn_in_its_box(self):
+        page = render_page(self.view('claude', 'high'), ['high'], VERSIONS)   # verify-work credits gsd-debugger
+        self.assertRegex(page, r'subgraph verify\[[^\n]*\n(?:(?!  end\n).*\n)*?'
+                               r'    verify_gsd_debugger\["gsd-debugger<br/>[^"]*<i>also started</i>"\]:::phase')
+        self.assertNotIn('`gsd-debugger`', page.split('## Other commands', 1)[1])
 
     def test_reviewers_defaults_solid_others_dashed(self):
         page = render_page(self.view('claude', 'high'), ['high'], VERSIONS)

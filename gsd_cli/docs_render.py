@@ -80,7 +80,8 @@ class Diagram:
     def off_key(self, *conditions: str | None) -> str | None:
         for condition in conditions:
             if not self.switches.on(condition):
-                return condition.split('=', 1)[0]
+                key, _, value = condition.partition('=')
+                return f'{key} is not {value}' if value else key
         return None
 
     def steps_at(self, point: str) -> list[Step]:
@@ -152,8 +153,19 @@ class Diagram:
     def open_box(self, command: dict) -> None:
         self.lines.append(f'  subgraph {box_id(command["command"])}["{esc(box_title(command["command"], command["produces"]))}"]')
 
-    def close_box(self) -> None:
+    def close_box(self, command: str) -> None:
+        for name in self.also_started(command):
+            self.agent('    ', node_id(box_id(command), name), name, 'also started')
         self.lines.append('  end')
+
+    def also_started(self, command: str) -> list[str]:
+        """Agents GSD credits to a command that neither its core table nor its steps draw."""
+        drawn = set(self.core.get(command, {}))
+        for step in self.view.structure.steps:
+            if step.point.split(':', 1)[0] == box_id(command):
+                drawn.add(step.agent)
+                drawn.update(self.view.structure.commands.get(step.skill, ()) if step.skill else ())
+        return [a for a in self.view.structure.commands.get(command, ()) if a not in drawn]
 
     def discuss(self, command: dict) -> None:
         self.open_box(command)
@@ -161,7 +173,7 @@ class Diagram:
             self.core_agent(command['command'], entry['agent'])
         for step in self.unplaced('discuss', ()):
             self.step(step)
-        self.close_box()
+        self.close_box(command['command'])
 
     def plan(self, command: dict) -> None:
         name = command['command']
@@ -171,7 +183,7 @@ class Diagram:
         checker = self.core_agent(name, 'gsd-plan-checker', with_note=False)
         for step in self.unplaced('plan', ('plan:pre',)):
             self.step(step)
-        self.close_box()
+        self.close_box(name)
         products = {p: node for node, s in pre for p in s.produces}
         for node, s in pre:
             for consumed in s.consumes:
@@ -198,7 +210,7 @@ class Diagram:
         verifier = self.core_agent(name, 'gsd-verifier')
         for step in self.unplaced('execute', ('execute:wave:post', 'execute:post')):
             self.step(step)
-        self.close_box()
+        self.close_box(name)
         self.edge(f'{drift} -.-> {executor}')
         for node in wave:
             self.edge(f'{executor} -->|each wave| {node} --> {verifier}')
@@ -215,7 +227,7 @@ class Diagram:
         post = [self.step(s) for s in self.steps_at('verify:post')]
         for step in self.unplaced('verify', ('verify:pre', 'verify:post')):
             self.step(step)
-        self.close_box()
+        self.close_box(name)
         for node in pre:
             self.edge(f'{node} -.-> uat')
         self.edge(f'uat -->|gaps| {planner} --> {checker}')
@@ -229,9 +241,9 @@ class Diagram:
         steps = self.unplaced('ship', ())
         for step in steps:
             self.step(step)
-        if not steps and not command['core']:
+        if not steps and not command['core'] and not self.also_started(command['command']):
             self.lines.append('    ship_none["no agents"]:::off')
-        self.close_box()
+        self.close_box(command['command'])
 
     def review(self) -> None:
         self.lines.append(f'  subgraph review["{esc(box_title(REVIEW_COMMAND, "REVIEWS.md"))}"]')
@@ -242,7 +254,7 @@ class Diagram:
             else:
                 self.lines.append(f'    {node_id("rv", reviewer.name)}["{label}<br/><i>on request</i>"]'
                                   ':::reviewer_optional')
-        self.close_box()
+        self.lines.append('  end')
 
     def render(self) -> list[str]:
         view = self.view

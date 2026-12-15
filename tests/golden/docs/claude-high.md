@@ -9,7 +9,7 @@ Launch with `gsd-cli claude high`. Session: claude-fable-5-2 · high. GSD 1.25.0
 flowchart TB
   S(["session · claude-fable-5-2 · high"])
   subgraph discuss["/gsd-discuss-phase → CONTEXT.md"]
-    discuss_gsd_assumptions_analyzer["gsd-assumptions-analyzer<br/>fable · high<br/><i>assumptions mode</i><br/><i>off: workflow.discuss_mode</i>"]:::off
+    discuss_gsd_assumptions_analyzer["gsd-assumptions-analyzer<br/>fable · high<br/><i>assumptions mode</i><br/><i>off: workflow.discuss_mode is not assumptions</i>"]:::off
     discuss_gsd_advisor_researcher["gsd-advisor-researcher<br/>fable · high<br/><i>advisor mode, when USER-PROFILE.md exists</i>"]:::phase
   end
   subgraph plan["/gsd-plan-phase → PLAN.md"]
@@ -42,6 +42,7 @@ flowchart TB
     uat(["UAT conversation with you"])
     verify_gsd_planner["gsd-planner<br/>fable · high<br/><i>gap plans</i>"]:::phase
     verify_gsd_plan_checker["gsd-plan-checker<br/>fable · high<br/><i>gap plans</i>"]:::phase
+    verify_gsd_debugger["gsd-debugger<br/>fable · high<br/><i>also started</i>"]:::phase
   end
   verify_pre_gsd_behavior_verifier -.-> uat
   uat -->|gaps| verify_gsd_planner --> verify_gsd_plan_checker
