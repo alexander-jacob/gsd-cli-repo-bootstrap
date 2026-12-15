@@ -94,6 +94,8 @@ The maintainer chose 1.
   `agents off phase default\*` counts the ★ agents, explained by a GitHub
   note (`> [!NOTE]`) under each table.
 - The `.gsd-cli/` move of the other files is 4.0, after this.
+- The `/gsd-review` box shows all reviewer instances: default reviewers
+  solid, the others dashed.
 
 ## Layout
 
@@ -223,7 +225,8 @@ once, labelled "each wave".
 2. Launch command, session model and effort, GSD version.
 3. The workflow diagram (below).
 4. A legend: blue, yellow (★), grey dashed (switched off, with the switch
-   named), purple reviewers.
+   named), purple reviewers (dashed: not a default reviewer, used on
+   request).
 5. `<details>` table of all agents: phase, agent, model, effort, set by
    (`phase` or `agent`), ★ when model or effort differs from the phase
    default.
@@ -236,8 +239,10 @@ once, labelled "each wave".
 Mermaid `flowchart TB`, as in the spike's final version:
 
 - A session node, then one box per main command in run order, and the
-  `/gsd-review` box beside planning with its reviewers (name, CLI, model,
-  effort).
+  `/gsd-review` box beside planning with every reviewer in the runtime's
+  `reviewer_instances` (name, CLI, model, effort for that CLI). Reviewers in
+  `default_reviewers` are solid; the others are dashed and noted "on
+  request". *(Decided with the maintainer.)*
 - Agent nodes: `name<br/>model · effort`, optional italic note (mode,
   "per plan, in waves", "phase goal", "drift gate", "gap plans").
 - A skill step (`ref.skill`) is a nested box titled `/gsd-<skill>` holding
@@ -247,7 +252,8 @@ Mermaid `flowchart TB`, as in the spike's final version:
   (`off: workflow.deep_verify`).
 - Inside `/gsd-plan-phase`, edges follow `produces` → `consumes` and each
   plan:pre product → planner, labelled with the artifact.
-- Classes: `phase` (blue), `override` (yellow), `reviewer` (purple), `off`
+- Classes: `phase` (blue), `override` (yellow), `reviewer` (purple),
+  `reviewer_optional` (purple, dashed), `off`
   (grey dashed), `skill` (white).
 - Node ids are derived from command, step and agent names, so they are
   stable across runs.
