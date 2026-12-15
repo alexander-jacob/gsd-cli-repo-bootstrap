@@ -49,6 +49,12 @@ class GsdStructureTests(unittest.TestCase):
         with self.assertRaisesRegex(VersionError, 'GSD 1.25.0.*capability-registry.cjs'):
             read_structure(core)
 
+    def test_user_commands_beside_the_installation_are_not_gsd_commands(self):
+        user = self.root / 'cfg/commands/gsd'
+        user.mkdir(parents=True)
+        (user / 'mine.md').write_text('Spawn `gsd-executor` via workflows/orphan.md\n')
+        self.assertNotIn('mine', read_structure(self.core).commands)
+
     def test_missing_installation_is_a_version_error(self):
         with self.assertRaisesRegex(VersionError, 'no GSD installation'):
             read_structure(self.root / 'nowhere')

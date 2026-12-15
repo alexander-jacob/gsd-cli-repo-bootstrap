@@ -86,16 +86,12 @@ def spawned_agents(text: str, known: set[str]) -> set[str]:
     return found & known
 
 
-def command_dirs(installation: Path) -> list[Path]:
-    return [installation / 'commands/gsd', installation.parent / 'commands/gsd']
-
-
 def read_commands(installation: Path, known: set[str]) -> dict[str, tuple[str, ...]]:
     real: dict[str, str] = {}
-    for directory in command_dirs(installation):
-        if directory.is_dir():
-            for path in sorted(directory.glob('*.md')):
-                real.setdefault(path.stem, read_text(path))
+    directory = installation / 'commands/gsd'
+    if directory.is_dir():
+        for path in sorted(directory.glob('*.md')):
+            real[path.stem] = read_text(path)
     workflows = installation / 'workflows'
     groups: dict[str, list[str]] = {}
     if workflows.is_dir():

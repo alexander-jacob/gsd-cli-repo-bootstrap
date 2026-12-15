@@ -90,7 +90,7 @@ def install_docs_gsd(directory: Path, version='1.25.0', *, registry=True) -> Pat
         (lib / 'capability-registry.cjs').write_text(REGISTRY)
     elif (lib / 'capability-registry.cjs').exists():
         (lib / 'capability-registry.cjs').unlink()
-    commands = directory / 'commands/gsd'
+    commands = core / 'commands/gsd'
     commands.mkdir(parents=True, exist_ok=True)
     for name in COMMANDS:
         (commands / f'{name}.md').write_text(f'---\nname: gsd-{name}\n---\nExecute workflows/{name}.md end to end.\n')
