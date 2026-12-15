@@ -18,6 +18,8 @@ The unqualified `gsd-cli check` checks both installed GSD bundles. If you use ju
 
 An existing `.planning/` directory is enough to initialize. Review the generated `.gsd-cli/policy.json`, `.gsd-cli/config.default.json` and `.gitignore`. If Git tracked `.planning/config.json`, init stages its removal from the index and preserves the working file. For an existing version-one policy, follow the [manual conversion walkthrough](MIGRATION.md#convert-a-version-one-project-policy).
 
+Upgrading a 3.x project? `gsd-cli init` moves its files into `.gsd-cli/`; see [Moving from 3.x](docs/configuration.md#moving-from-3x).
+
 To discover the available names, enter either runtime alone. These commands print the choices and exit 1. The starter lists `high, low, medium` for each runtime.
 
 ```sh

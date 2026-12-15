@@ -5,6 +5,8 @@ packaged launcher in an existing GSD project. Run the steps one at a time.
 You need Python 3.10+, Linux/macOS, and an existing `.planning/` directory.
 The launcher does not create GSD requirements or a roadmap.
 
+Coming from gsd-cli 3.x? `gsd-cli init` moves its files into `.gsd-cli/`; see [Moving from 3.x](docs/configuration.md#moving-from-3x).
+
 ## 1. Install the packaged launcher
 
 If `pipx list` already shows `gsd-workflow-cli` and `gsd-cli --help` lists
