@@ -1372,6 +1372,18 @@ class MigrationTests(ConfigTests):
                 self.assertFalse(journal().exists())
                 self.assertEqual(self.tree(), expected)
 
+    def test_marked_dot_file_in_legacy_docs_is_not_a_page(self):
+        from gsd_cli import docs_render
+        self.legacy_project()
+        marked = docs_render.marker({'claude': '1.25.0'}).encode() + b'\n# hidden\n'
+        for name in ('.x.md', '.md'):
+            (self.root / '.gsd-cli' / name).write_bytes(marked)
+        self.assertEqual(sorted(config.legacy_files(self.root)), sorted(old for old, _ in self.MOVES))
+        config.initialize(self.root)
+        for name in ('.x.md', '.md'):
+            self.assertEqual((self.root / '.gsd-cli' / name).read_bytes(), marked)
+        self.assertFalse(config.is_legacy(self.root))
+
     def test_owned_agents_survive_migration(self):
         old = self.legacy_project(agents=True)
         owned = old['.planning/.gsd-cli-sync.json']['claude_agents']

@@ -91,7 +91,7 @@ def legacy_pages(root: Path) -> list[str]:
         return []
     pages = []
     for path in sorted(directory.glob('*.md')):
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink() or not path.is_file() or not is_page_path(f'{LEGACY.docs}/{path.name}'):
             continue
         try:
             content = read_bytes(path)
