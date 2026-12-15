@@ -10,13 +10,15 @@ from pathlib import Path
 
 from .config import ConfigError
 from .resolver import OUTPUT_LIMIT, QUERY_TIMEOUT, load_catalog
-from .versions import VersionError, read_version
+from .versions import VersionError, parse_version, read_version
 
 SPAWN_PATTERNS = (
     re.compile(r'subagent_type=?[:=]? ?"?(gsd-[a-z-]+)'),
     re.compile(r'resolve-model (gsd-[a-z-]+)'),
     re.compile(r'[Ss]pawn(?:s|ing)?\W{0,3}(gsd-[a-z-]+)'),
 )
+MINIMUM_TEXT = '1.25.0'
+MINIMUM = parse_version(MINIMUM_TEXT)
 CONTRACT_ROW = re.compile(r'^\|\s*(gsd-[a-z-]+)\s*\|(.*)$', re.MULTILINE)
 CONSUMER = re.compile(r'gsd-core/workflows/([A-Za-z0-9_.-]+?)(?:\.md|/)')
 
@@ -148,9 +150,15 @@ def read_structure(installation: Path) -> GsdStructure:
     if not installation.is_dir() or not version_file.is_file():
         raise VersionError(f'{installation}: no GSD installation')
     if not (installation / 'bin/lib/capability-registry.cjs').is_file():
-        raise VersionError(f'{installation}: gsd-cli docs needs GSD 1.25.0 or later '
+        raise VersionError(f'{installation}: gsd-cli docs needs GSD {MINIMUM_TEXT} or later '
                            '(no bin/lib/capability-registry.cjs)')
-    version = read_version(version_file)
+    try:
+        version = read_version(version_file)
+        parsed = parse_version(version)
+    except (UnicodeError, VersionError) as exc:
+        raise VersionError(f'{installation}: VERSION is not a valid GSD version: {exc}') from exc
+    if parsed < MINIMUM:
+        raise VersionError(f'{installation}: gsd-cli docs needs GSD {MINIMUM_TEXT} or later (VERSION is {version})')
     catalog = load_catalog(installation)
     phases = {name: meta.get('phaseType') for name, meta in sorted(catalog['agents'].items())}
     payload = run_registry_bridge(installation)

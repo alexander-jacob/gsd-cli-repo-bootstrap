@@ -1,3 +1,4 @@
+import re
 import shutil
 import tempfile
 import unittest
@@ -81,6 +82,19 @@ class GsdStructureTests(unittest.TestCase):
     def test_installation_without_registry_is_a_version_error(self):
         core = install_docs_gsd(self.root / 'old', registry=False)
         with self.assertRaisesRegex(VersionError, 'GSD 1.25.0.*capability-registry.cjs'):
+            read_structure(core)
+
+    def test_invalid_version_is_a_version_error_naming_the_installation(self):
+        for value in ('', '1.25.0 beta', '1.25.0=x', 'v1.25.0'):
+            with self.subTest(value=value):
+                (self.core / 'VERSION').write_text(value + '\n')
+                with self.assertRaisesRegex(VersionError, rf'^{re.escape(str(self.core))}: VERSION is not a valid GSD version: '):
+                    read_structure(self.core)
+
+    def test_version_below_minimum_with_registry_is_a_version_error(self):
+        core = install_docs_gsd(self.root / 'old', version='1.24.0')
+        with self.assertRaisesRegex(VersionError, rf'^{re.escape(str(core))}: gsd-cli docs needs GSD 1\.25\.0 or later '
+                                                  r'\(VERSION is 1\.24\.0\)$'):
             read_structure(core)
 
     def test_user_commands_beside_the_installation_are_not_gsd_commands(self):
