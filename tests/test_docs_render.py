@@ -6,7 +6,8 @@ from pathlib import Path
 from docs_fixtures import install_docs_gsd
 from gsd_cli import policy, resolver
 from gsd_cli.docs import build_views
-from gsd_cli.docs_render import marker, page_name, parse_marker, render_index, render_page
+from gsd_cli.docs_render import (PHASE_ROWS, agents_table, marker, page_name, parse_marker, render_index,
+                                  render_page)
 from gsd_cli.gsd_structure import Step, read_structure
 
 GOLDEN = Path(__file__).parent / 'golden/docs'
@@ -115,6 +116,16 @@ class RenderPageTests(unittest.TestCase):
         self.assertIn('`gsd-codebase-mapper` opus · medium ★', other)
         self.assertIn('Not started by any command: `gsd-debug-session-manager`', other)
         self.assertNotIn('gsd-mempalace-curator`', other)
+
+    def test_agent_table_follows_fixed_phase_order_not_policy_order(self):
+        view = self.view('claude', 'high')
+        reversed_view = dataclasses.replace(view, phases=dict(reversed(list(view.phases.items()))))
+        self.assertEqual(agents_table(reversed_view), agents_table(view))
+        phases = [row.split(' | ')[0].lstrip('| ') for row in agents_table(reversed_view)[2:]]
+        seen = list(dict.fromkeys(phases))
+        known = [p for p in seen if p in PHASE_ROWS]
+        self.assertEqual(known, [p for p in PHASE_ROWS if p in known])
+        self.assertEqual(seen[:len(known)], known)
 
     def test_page_matches_golden_and_is_deterministic(self):
         page = render_page(self.view('claude', 'high'), ['high', 'medium', 'low'], VERSIONS)

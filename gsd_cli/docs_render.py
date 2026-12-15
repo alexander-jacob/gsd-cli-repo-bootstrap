@@ -279,7 +279,7 @@ def agent_cell(agent: AgentView) -> str:
 
 
 def agents_table(view: BlueprintView) -> list[str]:
-    order = {phase: index for index, phase in enumerate(view.phases)}
+    order = {phase: index for index, phase in enumerate(PHASE_ROWS)}
     agents = sorted(view.agents.values(),
                     key=lambda a: (a.phase is None, order.get(a.phase, len(order)), a.phase or '', a.name))
     lines = ['| Phase | Agent | Model | Effort | Set by |', '|---|---|---|---|---|']

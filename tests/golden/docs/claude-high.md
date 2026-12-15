@@ -75,9 +75,6 @@ Blue agents run at their phase default; yellow agents (★) have their own model
 
 | Phase | Agent | Model | Effort | Set by |
 |---|---|---|---|---|
-| planning | `gsd-pattern-mapper` ★ | opus | medium | agent |
-| planning | `gsd-planner` | fable | high | agent |
-| planning | `gsd-roadmapper` | fable | high | agent |
 | discuss | `gsd-assumptions-analyzer` | fable | high | agent |
 | research | `gsd-advisor-researcher` | fable | high | phase |
 | research | `gsd-codebase-mapper` ★ | opus | medium | agent |
@@ -88,6 +85,9 @@ Blue agents run at their phase default; yellow agents (★) have their own model
 | research | `gsd-research-synthesizer` ★ | opus | high | agent |
 | research | `gsd-ui-researcher` | fable | high | phase |
 | research | `gsd-user-profiler` ★ | sonnet | medium | agent |
+| planning | `gsd-pattern-mapper` ★ | opus | medium | agent |
+| planning | `gsd-planner` | fable | high | agent |
+| planning | `gsd-roadmapper` | fable | high | agent |
 | execution | `gsd-debug-session-manager` | fable | high | phase |
 | execution | `gsd-debugger` | fable | high | agent |
 | execution | `gsd-executor` | fable | high | phase |
