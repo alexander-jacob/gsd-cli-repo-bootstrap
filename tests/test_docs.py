@@ -2,6 +2,7 @@ import copy
 import json
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -126,6 +127,16 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         r = check(self.project)
         self.assertEqual((r.reason, {f.action for f in r.files}), ('ok', {'unchanged'}))
         self.assertEqual(r.recorded, {'claude': '1.25.0', 'codex': '1.25.0'})
+
+    def test_written_pages_are_world_readable(self):
+        generate(self.project)
+        modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in self.docs().iterdir()}
+        self.assertEqual(set(modes.values()), {0o644}, modes)
+        (self.docs() / 'claude-high.md').chmod(0o600)  # An update must not inherit a narrower mode.
+        self.edit_policy(lambda p: p['runtimes']['claude']['blueprints']['high']['session'].update(effort='medium'))
+        result = generate(self.project)
+        self.assertIn(('.gsd-cli/claude-high.md', 'update'), [(f.path, f.action) for f in result.files])
+        self.assertEqual(stat.S_IMODE((self.docs() / 'claude-high.md').stat().st_mode), 0o644)
 
     def test_check_never_writes(self):
         before = self.snapshot()

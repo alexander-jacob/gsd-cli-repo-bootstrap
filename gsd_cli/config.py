@@ -107,7 +107,9 @@ def read_text(path: Path) -> str | None:
     return content.decode('utf-8', errors='surrogateescape') if content is not None else None
 
 
-def atomic_write(path: Path, content: str | bytes | None, *, before=MISSING, check=None) -> None:
+def atomic_write(path: Path, content: str | bytes | None, *, before=MISSING, check=None,
+                 mode: int | None = None) -> None:
+    """Replace path atomically; `mode` sets the written file's permissions (default: mkstemp's 0600)."""
     if isinstance(content, str):
         content = content.encode('utf-8', errors='surrogateescape')
     if before is MISSING and read_bytes(path) == content:
@@ -127,6 +129,8 @@ def atomic_write(path: Path, content: str | bytes | None, *, before=MISSING, che
     fd, name = tempfile.mkstemp(prefix='.gsd-cli-tmp-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as handle:
+            if mode is not None:
+                os.fchmod(handle.fileno(), mode)
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())

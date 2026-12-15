@@ -12,6 +12,7 @@ from .gsd_structure import GsdStructure, Step, read_structure
 
 DOCS_DIR = '.gsd-cli'
 INDEX = 'README.md'
+PAGE_MODE = 0o644  # Committed, shared pages: readable like any other tracked file.
 
 
 @dataclass(frozen=True)
@@ -242,5 +243,5 @@ def generate(root: Path) -> DocsResult:
             config.safe_path(directory / INDEX)
             directory.mkdir(exist_ok=True)
         for action in changes:
-            config.atomic_write(root / action.path, action.content, before=before[action.path])
+            config.atomic_write(root / action.path, action.content, before=before[action.path], mode=PAGE_MODE)
     return result
