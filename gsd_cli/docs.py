@@ -10,7 +10,7 @@ from typing import Literal
 from . import config, policy, resolver, versions
 from .gsd_structure import GsdStructure, Step, read_structure
 
-DOCS_DIR = '.gsd-cli'
+DOCS_DIR = config.CURRENT.docs
 INDEX = 'README.md'
 PAGE_MODE = 0o644  # Committed, shared pages: readable like any other tracked file.
 
@@ -240,8 +240,9 @@ def generate(root: Path) -> DocsResult:
         changes = [a for a in result.files if a.action != 'unchanged']
         if changes:
             directory = root / DOCS_DIR
-            config.safe_path(directory / INDEX)
-            directory.mkdir(exist_ok=True)
+            config.safe_path(root / '.gsd-cli')
+            config.safe_path(directory)
+            directory.mkdir(parents=True, exist_ok=True)
         for action in changes:
             config.atomic_write(root / action.path, action.content, before=before[action.path], mode=PAGE_MODE)
     return result

@@ -38,7 +38,7 @@ class DocsViewTests(unittest.TestCase):
 
     def view(self, runtime, name, defaults=None):
         if defaults is None:
-            path = self.project / '.planning/config.default.json'
+            path = self.project / '.gsd-cli/config.default.json'
             defaults = json.loads(path.read_text()) if path.exists() else {}
         views = build_views(self.policy, defaults, {'claude': self.structure, 'codex': self.structure},
                             {'claude': self.catalog, 'codex': self.catalog})
@@ -110,18 +110,18 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         self.put_policy(data)
 
     def docs(self):
-        return self.project / '.gsd-cli'
+        return self.project / '.gsd-cli/docs'
 
     def test_generate_then_check_is_clean(self):
         result = generate(self.project)
         self.assertEqual([(f.path, f.action) for f in result.files],
-                         [('.gsd-cli/README.md', 'create')] +
-                         [(f'.gsd-cli/{r}-{b}.md', 'create') for r in ('claude', 'codex')
+                         [('.gsd-cli/docs/README.md', 'create')] +
+                         [(f'.gsd-cli/docs/{r}-{b}.md', 'create') for r in ('claude', 'codex')
                           for b in ('high', 'low', 'medium')])
         self.assertEqual(result.versions, {'claude': '1.25.0', 'codex': '1.25.0'})
         self.assertEqual(result.recorded, {})
         on_disk = (self.docs() / 'claude-high.md').read_text()
-        self.assertEqual(on_disk, next(f.content for f in result.files if f.path == '.gsd-cli/claude-high.md'))
+        self.assertEqual(on_disk, next(f.content for f in result.files if f.path == '.gsd-cli/docs/claude-high.md'))
         self.assertTrue(on_disk.startswith('<!-- gsd-cli docs: generated, do not edit. '
                                            'format=1 claude=1.25.0 codex=1.25.0 -->\n'))
         r = check(self.project)
@@ -135,7 +135,7 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         (self.docs() / 'claude-high.md').chmod(0o600)  # An update must not inherit a narrower mode.
         self.edit_policy(lambda p: p['runtimes']['claude']['blueprints']['high']['session'].update(effort='medium'))
         result = generate(self.project)
-        self.assertIn(('.gsd-cli/claude-high.md', 'update'), [(f.path, f.action) for f in result.files])
+        self.assertIn(('.gsd-cli/docs/claude-high.md', 'update'), [(f.path, f.action) for f in result.files])
         self.assertEqual(stat.S_IMODE((self.docs() / 'claude-high.md').stat().st_mode), 0o644)
 
     def test_check_never_writes(self):
@@ -148,7 +148,7 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         self.edit_policy(lambda p: p['runtimes']['claude']['blueprints'].pop('low'))
         before = self.snapshot()
         r = check(self.project)
-        self.assertIn(('.gsd-cli/claude-low.md', 'remove'), [(f.path, f.action) for f in r.files])
+        self.assertIn(('.gsd-cli/docs/claude-low.md', 'remove'), [(f.path, f.action) for f in r.files])
         self.assertEqual(self.snapshot(), before)
 
     def test_policy_edit_is_drift(self):
@@ -156,14 +156,14 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         self.edit_policy(lambda p: p['runtimes']['claude']['blueprints']['high']['session'].update(effort='medium'))
         r = check(self.project)
         self.assertEqual((r.reason, [f.path for f in r.files if f.action == 'update']),
-                         ('drift', ['.gsd-cli/README.md', '.gsd-cli/claude-high.md']))
+                         ('drift', ['.gsd-cli/docs/README.md', '.gsd-cli/docs/claude-high.md']))
 
     def test_missing_and_stale_page_is_drift(self):
         generate(self.project)
         (self.docs() / 'codex-low.md').unlink()
         r = check(self.project)
         self.assertEqual((r.reason, [(f.path, f.action) for f in r.files if f.action != 'unchanged']),
-                         ('drift', [('.gsd-cli/codex-low.md', 'create')]))
+                         ('drift', [('.gsd-cli/docs/codex-low.md', 'create')]))
 
     def test_gsd_upgrade_is_version_mismatch(self):
         generate(self.project)
@@ -185,7 +185,7 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         r = check(self.project)
         self.assertEqual((r.reason, r.recorded), ('drift', {'claude': '1.25.0'}))
         self.assertEqual([f.path for f in r.files if f.action != 'unchanged'],
-                         ['.gsd-cli/README.md', '.gsd-cli/claude-high.md'])
+                         ['.gsd-cli/docs/README.md', '.gsd-cli/docs/claude-high.md'])
         page = self.docs() / 'codex-low.md'
         page.write_text(page.read_text().replace('codex=1.25.0', 'codex=1.24.0', 1))
         self.assertEqual(check(self.project).reason, 'gsd_version_mismatch')
@@ -209,10 +209,10 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         self.docs().mkdir()
         (self.docs() / 'README.md').write_text('# ours\n')
         before = self.snapshot()
-        with self.assertRaisesRegex(config.ConfigError, r'\.gsd-cli/README\.md: not generated by gsd-cli docs'):
+        with self.assertRaisesRegex(config.ConfigError, r'\.gsd-cli/docs/README\.md: not generated by gsd-cli docs'):
             generate(self.project)
         self.assertEqual(self.snapshot(), before)
-        with self.assertRaisesRegex(config.ConfigError, r'\.gsd-cli/README\.md: not generated by gsd-cli docs'):
+        with self.assertRaisesRegex(config.ConfigError, r'\.gsd-cli/docs/README\.md: not generated by gsd-cli docs'):
             check(self.project)
 
     def test_removed_blueprint_page_is_deleted_unmarked_files_survive(self):
@@ -221,7 +221,7 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         (self.docs() / 'claude-mine.md').write_text('mine\n')
         self.edit_policy(lambda p: p['runtimes']['claude']['blueprints'].pop('low'))
         result = generate(self.project)
-        self.assertIn(('.gsd-cli/claude-low.md', 'remove', None),
+        self.assertIn(('.gsd-cli/docs/claude-low.md', 'remove', None),
                       [(f.path, f.action, f.content) for f in result.files])
         self.assertFalse((self.docs() / 'claude-low.md').exists())
         self.assertEqual((self.docs() / 'notes.md').read_text(), 'mine\n')
@@ -255,8 +255,8 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         (self.project / config.DEFAULT).write_text(json.dumps(defaults))
         r = check(self.project)
         self.assertEqual(r.reason, 'drift')
-        page = next(f.content for f in r.files if f.path == '.gsd-cli/claude-high.md')
-        self.assertNotEqual(page, before['.gsd-cli/claude-high.md'].decode())
+        page = next(f.content for f in r.files if f.path == '.gsd-cli/docs/claude-high.md')
+        self.assertNotEqual(page, before['.gsd-cli/docs/claude-high.md'].decode())
 
 
 if __name__ == '__main__':

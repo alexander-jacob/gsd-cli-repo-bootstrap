@@ -50,9 +50,8 @@ def init_command():
     root = config.discover(allow_bare=True)
     config.initialize(root)
     click.echo(f'Initialized {root}. Existing project policy and working config are preserved.\n'
-               'Review the runtime blueprints in gsd-cli.config.json before the first launch.\n'
-               'Review and commit gsd-cli.config.json, .planning/config.default.json, .gitignore, '
-               'and the config.json index removal (if previously tracked).')
+               'Review the runtime blueprints in .gsd-cli/policy.json before the first launch.\n'
+               'Review and commit .gsd-cli/, .gitignore, and the config.json index removal (if previously tracked).')
 
 
 @cli.command('status')

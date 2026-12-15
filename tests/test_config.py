@@ -4,13 +4,14 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from gsd_cli import config
+from gsd_cli import config, docs
 from gsd_cli.policy import PolicyError, load_default
 from resolver_fixtures import AGENT_PHASES
 
@@ -110,9 +111,9 @@ class ConfigTests(unittest.TestCase):
                 f'---\r\nname: {name}\r\n---\r\n'.encode() + b'binary body \xff\r\n')
         (self.root / '.planning').mkdir()
         self.working = self.root / '.planning/config.json'
-        self.default = self.root / '.planning/config.default.json'
-        self.state = self.root / '.planning/.gsd-cli-sync.json'
-        self.policy_file = self.root / 'gsd-cli.config.json'
+        self.default = self.root / '.gsd-cli/config.default.json'
+        self.state = self.root / '.gsd-cli/local/sync.json'
+        self.policy_file = self.root / '.gsd-cli/policy.json'
         self.put(self.working, {'custom': {'keep': True}, 'workflow': {'_auto_chain_active': True}})
 
     def put(self, path, data):
@@ -445,7 +446,7 @@ class ConfigTests(unittest.TestCase):
             config.recover(self.root)
         for directory in (self.root, self.root / '.planning', self.root / '.claude', self.root / '.claude/agents'):
             self.assertIn((directory, True), synced)
-        self.assertIn((self.root / '.planning', False), synced)
+        self.assertIn((self.root / '.gsd-cli/local', False), synced)
 
     def test_claude_preview_double_preparation_and_codex_preservation(self):
         self.git('init', '-q')
@@ -636,6 +637,7 @@ class ConfigTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('add', config.WORKING)
         self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
+        config.ensure_home(self.root)
         self.default.write_bytes(b'{}\r\n')
         journal = self.root / config.JOURNAL
         self.put(journal, {'version': 1, 'untrack': True, 'files': {
@@ -660,10 +662,10 @@ class ConfigTests(unittest.TestCase):
         with mock.patch.object(config, 'atomic_write', side_effect=fail_working):
             with self.assertRaises(OSError):
                 self.sync('codex', 'high')
-        self.assertTrue((self.root / '.planning/.gsd-cli-journal.json').exists())
+        self.assertTrue((self.root / '.gsd-cli/local/journal.json').exists())
         self.sync('codex', 'high')
         self.assertEqual(self.get(self.default)['new'], 42)
-        self.assertFalse((self.root / '.planning/.gsd-cli-journal.json').exists())
+        self.assertFalse((self.root / '.gsd-cli/local/journal.json').exists())
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
 
     def test_recovery_refuses_external_edits(self):
@@ -706,7 +708,7 @@ class ConfigTests(unittest.TestCase):
         self.init()
         self.assertEqual(self.git('ls-files', '.planning/config.json'), '')
         self.assertTrue(self.working.exists())
-        for name in ('gsd-cli.config.json', '.planning/config.default.json'):
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/config.default.json'):
             self.assertEqual(subprocess.run(['git','check-ignore',name],cwd=self.root,capture_output=True).returncode,1)
         self.assertEqual(self.git('check-ignore', '.planning/config.json').strip(), '.planning/config.json')
         self.assertEqual(self.git('check-ignore', '.planning/STATE.md').strip(), '.planning/STATE.md')
@@ -786,7 +788,7 @@ class ConfigTests(unittest.TestCase):
         script = """
 import sys
 from pathlib import Path
-from gsd_cli import config
+from gsd_cli import config, docs
 from gsd_cli.resolver import load_catalog
 root = Path(sys.argv[1])
 config.initialize(root)
@@ -830,34 +832,35 @@ except config.ConfigError as exc:
         self.git('init', '-q')
         (self.root / '.planning/.gitignore').write_text('*\n!config.default.json\n')
         self.init()
-        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.planning/config.default.json'], cwd=self.root).returncode, 1)
+        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gsd-cli/config.default.json'], cwd=self.root).returncode, 1)
 
     def test_ignore_exception_is_appended_after_overriding_rule(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('!/.planning/config.default.json\n/.planning/*\n')
+        (self.root / '.gitignore').write_text('!/.gsd-cli/config.default.json\n/.planning/*\n')
         self.init()
-        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.planning/config.default.json'], cwd=self.root).returncode, 1)
+        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gsd-cli/config.default.json'], cwd=self.root).returncode, 1)
         before = (self.root / '.gitignore').read_bytes()
         config.initialize(self.root)
         self.assertEqual((self.root / '.gitignore').read_bytes(), before)
 
     def test_ignored_policy_exception_is_appended_after_overriding_rule(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('!/gsd-cli.config.json\n*.json\n')
+        (self.root / '.gitignore').write_text('!/.gsd-cli/policy.json\n*.json\n')
         self.init()
-        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', 'gsd-cli.config.json'], cwd=self.root).returncode, 1)
+        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gsd-cli/policy.json'], cwd=self.root).returncode, 1)
 
     def test_subproject_nested_ignore_conflict_before_writes(self):
         self.git('init', '-q')
         subproject = self.root / 'app'
         (subproject / '.planning').mkdir(parents=True)
+        (subproject / '.gsd-cli').mkdir()
         self.put(subproject / '.planning/config.json', {})
-        (subproject / '.planning/.gitignore').write_text('*\n')
+        (subproject / '.gsd-cli/.gitignore').write_text('policy.json\n')
         with self.assertRaisesRegex(config.ConfigError, 'Nested'):
             config.initialize(subproject)
-        self.assertFalse((subproject / 'gsd-cli.config.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/policy.json').exists())
         self.assertFalse((subproject / '.gitignore').exists())
-        self.assertFalse((subproject / '.planning/config.default.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/config.default.json').exists())
 
     def test_ignored_project_ancestor_refuses_init_before_writes(self):
         self.git('init', '-q')
@@ -867,14 +870,15 @@ except config.ConfigError as exc:
         self.put(subproject / '.planning/config.json', {})
         with self.assertRaisesRegex(config.ConfigError, 'ancestor'):
             config.initialize(subproject)
-        self.assertFalse((subproject / 'gsd-cli.config.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/policy.json').exists())
         self.assertFalse((subproject / '.gitignore').exists())
-        self.assertFalse((subproject / '.planning/config.default.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/config.default.json').exists())
 
     def test_hidden_nested_ignore_is_checked_after_planned_reopen(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('.planning/\n')
-        (self.root / '.planning/.gitignore').write_text('*\n')
+        (self.root / '.gitignore').write_text('.gsd-cli/\n')
+        (self.root / '.gsd-cli').mkdir()
+        (self.root / '.gsd-cli/.gitignore').write_text('policy.json\n')
         with self.assertRaisesRegex(config.ConfigError, 'Nested'):
             self.init()
         self.assertFalse(self.policy_file.exists())
@@ -882,14 +886,14 @@ except config.ConfigError as exc:
 
     def test_nested_rule_cannot_expose_private_sync_files(self):
         self.git('init', '-q')
-        (self.root / '.planning/.gitignore').write_text('!.gsd-cli-sync.json\n')
+        (self.root / '.planning/.gitignore').write_text('!config.json\n')
         with self.assertRaisesRegex(config.ConfigError, 'Nested'):
             self.init()
         self.assertFalse(self.policy_file.exists())
 
     def test_generated_ignore_rules_are_trackable_under_wildcard(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('*\n')
+        (self.root / '.gitignore').write_text('/*\n')
         self.init()
         self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gitignore'], cwd=self.root).returncode, 1)
 
@@ -905,3 +909,82 @@ class ReadJsonTests(unittest.TestCase):
                         config.read_json(path)
             path.write_text('{"a": 1.5e308, "b": -0.0}')
             self.assertEqual(config.read_json(path), {'a': 1.5e308, 'b': -0.0})
+
+
+class LayoutTests(ConfigTests):
+    """New projects keep every gsd-cli file under .gsd-cli/."""
+
+    def setUp(self):
+        super().setUp()
+        self.git('init', '-q')
+
+    def fresh_project(self):
+        """Replace the fixture project with an empty one, for subtests."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / '.planning').mkdir()
+        self.git('init', '-q')
+        return self.root
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.root), *args], text=True, capture_output=True, check=True).stdout
+
+    def test_fresh_init_writes_only_new_layout(self):
+        self.init()
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/config.default.json', '.gsd-cli/local/sync.json'):
+            self.assertTrue((self.root / name).is_file(), name)
+        for name in ('gsd-cli.config.json', '.planning/config.default.json',
+                     '.planning/.gsd-cli-sync.json', '.planning/.gsd-cli.lock'):
+            self.assertFalse((self.root / name).exists(), name)
+
+    def test_fresh_init_ignore_rules(self):
+        self.init()
+        ignored = lambda name: config.ignored(self.root, name)
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/config.default.json', '.gsd-cli/docs/README.md', '.gitignore'):
+            self.assertFalse(ignored(name), name)
+        for name in ('.planning/config.json', '.gsd-cli/local/sync.json', '.gsd-cli/local/journal.json',
+                     '.gsd-cli/local/gsd-cli.lock', '.gsd-cli-tmp-x', '.planning/.gsd-cli-tmp-x',
+                     '.gsd-cli/.gsd-cli-tmp-x', '.gsd-cli/docs/.gsd-cli-tmp-x'):
+            self.assertTrue(ignored(name), name)
+        self.assertNotIn('!/.planning/', (self.root / '.gitignore').read_text().splitlines())
+
+    def test_wholesale_ignored_home_is_reopened_except_local(self):
+        (self.root / '.gitignore').write_text('.gsd-cli/\n')
+        self.init()
+        self.assertFalse(config.ignored(self.root, '.gsd-cli/policy.json'))
+        self.assertTrue(config.ignored(self.root, '.gsd-cli/local/sync.json'))
+
+    def test_nested_ignore_conflict_refuses_before_writes(self):
+        for nested, content in (('.planning/.gitignore', '!config.json\n'),
+                                ('.gsd-cli/.gitignore', 'policy.json\n')):
+            with self.subTest(nested=nested):
+                self.fresh_project()
+                (self.root / nested).parent.mkdir(exist_ok=True)
+                (self.root / nested).write_text(content)
+                with self.assertRaisesRegex(config.ConfigError, 'Nested ignore rules conflict'):
+                    config.initialize(self.root)
+                self.assertFalse((self.root / '.gsd-cli/policy.json').exists())
+
+    def test_symlinked_home_directories_are_refused_before_writes(self):
+        for name in ('.gsd-cli', '.gsd-cli/local', '.gsd-cli/docs'):
+            with self.subTest(name=name):
+                self.fresh_project()
+                target = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, target, True)
+                if name != '.gsd-cli':
+                    (self.root / '.gsd-cli').mkdir()
+                (self.root / name).symlink_to(target)
+                with self.assertRaisesRegex(config.ConfigError, 'Refusing symlink'):
+                    if name == '.gsd-cli/docs':
+                        # docs.generate writes its pages through this very check.
+                        config.safe_path(self.root / docs.DOCS_DIR / 'README.md')
+                    else:
+                        config.initialize(self.root)
+                self.assertFalse((self.root / '.gsd-cli/policy.json').exists())
+                self.assertEqual(list(target.iterdir()), [])
+
+    def test_preview_lock_creates_nothing(self):
+        with config.preview_lock(self.root):
+            pass
+        self.assertFalse((self.root / '.gsd-cli').exists())

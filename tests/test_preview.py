@@ -217,7 +217,7 @@ class PreviewCliTests(unittest.TestCase):
 
     def test_inherited_effort_keeps_complete_cli_report(self):
         self.install()
-        path = self.project / '.planning/config.default.json'
+        path = self.project / '.gsd-cli/config.default.json'
         data = json.loads(path.read_text())
         data['effort'] = {'agent_overrides': {'gsd-unmanaged': 'inherit'}}
         path.write_text(json.dumps(data))
@@ -420,7 +420,7 @@ class PreviewCliTests(unittest.TestCase):
     def test_preview_distinguishes_installed_from_project_effort(self):
         self.install()
         subprocess.run(['git', 'init', '-q'], cwd=self.project, check=True)
-        subprocess.run(['git', 'add', 'gsd-cli.config.json'], cwd=self.project, check=True)
+        subprocess.run(['git', 'add', '.gsd-cli/policy.json'], cwd=self.project, check=True)
         self.assertEqual(self.run_launcher('claude', 'high').returncode, 0)
         self.patch_fixture('claude', "effort_effective: effort, effort_effective_source: 'resolved'",
                            "effort_effective: 'high', effort_effective_source: 'frontmatter'")
@@ -494,7 +494,7 @@ class PreviewCliTests(unittest.TestCase):
 
     def test_incomplete_inspection_fails_with_data(self):
         self.install()
-        path = self.project / '.planning/config.default.json'
+        path = self.project / '.gsd-cli/config.default.json'
         data = json.loads(path.read_text())
         data['fail_agent'] = 'gsd-planner'
         path.write_text(json.dumps(data))
@@ -518,7 +518,7 @@ class PreviewCliTests(unittest.TestCase):
         PreviewEnvelope.model_validate_json(result.stdout, strict=True)
 
     def put_working(self, change):
-        path = self.project / '.planning/config.default.json'
+        path = self.project / '.gsd-cli/config.default.json'
         data = json.loads(path.read_text())
         change(data)
         path.write_text(json.dumps(data))

@@ -20,12 +20,28 @@ from .claude_agents import (AgentError, check_agent_path, check_project_identiti
 from .policy import PHASES, RUNTIMES, TRANSIENT, is_agent_name, load_default, resolve, validate
 from .versions import installation_dir
 
-POLICY = 'gsd-cli.config.json'
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Project-relative locations of the files gsd-cli owns."""
+    policy: str
+    default: str
+    state: str
+    journal: str
+    lock: str
+    docs: str
+
+
+CURRENT = Layout('.gsd-cli/policy.json', '.gsd-cli/config.default.json',
+                 '.gsd-cli/local/sync.json', '.gsd-cli/local/journal.json',
+                 '.gsd-cli/local/gsd-cli.lock', '.gsd-cli/docs')
+LEGACY = Layout('gsd-cli.config.json', '.planning/config.default.json',
+                '.planning/.gsd-cli-sync.json', '.planning/.gsd-cli-journal.json',
+                '.planning/.gsd-cli.lock', '.gsd-cli')
+POLICY, DEFAULT, STATE, JOURNAL, LOCK = (CURRENT.policy, CURRENT.default, CURRENT.state,
+                                         CURRENT.journal, CURRENT.lock)
 WORKING = '.planning/config.json'
-DEFAULT = '.planning/config.default.json'
-STATE = '.planning/.gsd-cli-sync.json'
-JOURNAL = '.planning/.gsd-cli-journal.json'
-LOCK = '.planning/.gsd-cli.lock'
 MISSING = object()
 TARGETS = (POLICY, DEFAULT, WORKING, STATE, '.gitignore')
 
@@ -159,8 +175,19 @@ def fsync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def ensure_home(root: Path) -> None:
+    """Create .gsd-cli/ and .gsd-cli/local/, refusing symlinks."""
+    for name in ('.gsd-cli', '.gsd-cli/local'):
+        directory = root / name
+        safe_path(directory)
+        if not directory.is_dir():
+            directory.mkdir()
+            fsync_directory(directory.parent)
+
+
 @contextmanager
 def locked(root: Path):
+    ensure_home(root)
     safe_path(root / LOCK)
     with (root / LOCK).open('a') as handle:
         os.fchmod(handle.fileno(), 0o600)
@@ -255,10 +282,10 @@ def valid_owned(path: tuple) -> bool:
             or path in (('review', 'default_reviewers'), ('review', 'parallel_lanes')))
 
 
-def load_state(root: Path):
-    if not (root / STATE).exists():
+def load_state(root: Path, layout: Layout = CURRENT):
+    if not (root / layout.state).exists():
         return None
-    return validate_state(read_json(root / STATE))
+    return validate_state(read_json(root / layout.state))
 
 
 def validate_state(state: dict) -> dict:
@@ -458,6 +485,11 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
                 if not directory.exists():
                     directory.mkdir()
                     fsync_directory(directory.parent)
+        elif name == WORKING and not (root / '.planning').exists():
+            # A fresh checkout need not track anything under .planning/ any more.
+            safe_path(root / '.planning')
+            (root / '.planning').mkdir()
+            fsync_directory(root)
         atomic_write(root / name, after, before=before, check=check_agent_target if name in agents else None)
     if untrack and git_tracked(root):
         check_staged(root)
@@ -475,7 +507,7 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
             if parent.is_dir():
                 fsync_directory(parent)
     (root / JOURNAL).unlink()
-    fsync_directory(root / '.planning')
+    fsync_directory((root / JOURNAL).parent)
 
 
 def transaction(root: Path, contents: dict, untrack=False, *, check_inputs=None) -> None:
@@ -814,19 +846,21 @@ def validate_agent_ignores(root: Path, repository: AgentGit | None, candidate: b
 
 def ignore_text(root: Path) -> str:
     original = read_text(root / '.gitignore') or ''
+    lines = original.splitlines()
     additions = []
-    reopen = ignored(root, '.planning')
-    if reopen:
-        # These must follow earlier rules, even when their text already exists.
-        additions += ['!/.planning/', '/.planning/*']
+    if ignored(root, '.gsd-cli') and '!/.gsd-cli/' not in lines:
+        additions.append('!/.gsd-cli/')
     for name in ('.gitignore', POLICY, DEFAULT):
         rule = '!/' + name
-        if rule not in original.splitlines() or ignored(root, name) or (reopen and name == DEFAULT):
+        if rule not in lines or ignored(root, name):
             additions.append(rule)
-    for rule in ('/.planning/config.json', '/.planning/.gsd-cli-*', '/.planning/.gsd-cli.lock', '/.gsd-cli-tmp-*'):
-        if rule not in original.splitlines():
+    for rule in ('/.gsd-cli/local/', '.gsd-cli-tmp-*', '/.planning/config.json'):
+        if rule not in lines:
             additions.append(rule)
     return original + ('\n' if original and not original.endswith('\n') else '') + ('\n# gsd-cli project configuration\n' + '\n'.join(additions) + '\n' if additions else '')
+
+
+NESTED_IGNORES = ('.planning/.gitignore', '.gsd-cli/.gitignore', '.gsd-cli/docs/.gitignore')
 
 
 def validate_ignores(root: Path, candidate: str) -> None:
@@ -837,24 +871,29 @@ def validate_ignores(root: Path, candidate: str) -> None:
     if prefix and ignored(Path(repository.stdout.strip()), prefix):
         raise ConfigError('An ignored project ancestor hides launcher configuration; unignore the project in ancestor Git rules before init')
     # Evaluate the proposed rules without writing the project or touching its
-    # index. A nested ignore file may be hidden by the CURRENT parent exclusion,
-    # then become authoritative after we reopen .planning. Mirror both files.
-    nested = read_text(root / '.planning/.gitignore')
+    # index. Nested ignore files may be hidden by the CURRENT parent exclusion,
+    # then become authoritative once the directory is reopened. Mirror them.
     with tempfile.TemporaryDirectory(prefix='gsd-ignore-check-') as directory:
         probe = Path(directory)
         result = git(probe, 'init', '-q', '--template=')
         if result.returncode:
-            raise ConfigError('Cannot validate migration ignore rules: ' + result.stderr.strip())
+            raise ConfigError('Cannot validate ignore rules: ' + result.stderr.strip())
         (probe / '.planning').mkdir()
+        (probe / '.gsd-cli/local').mkdir(parents=True)
+        (probe / '.gsd-cli/docs').mkdir()
         (probe / '.gitignore').write_bytes(candidate.encode('utf-8', errors='surrogateescape'))
-        if nested is not None:
-            (probe / '.planning/.gitignore').write_bytes(nested.encode('utf-8', errors='surrogateescape'))
-        hidden = [name for name in (POLICY, DEFAULT, '.gitignore') if ignored(probe, name)]
-        exposed = [name for name in (WORKING, STATE, JOURNAL, LOCK, '.planning/.gsd-cli-tmp-probe') if not ignored(probe, name)]
+        for name in NESTED_IGNORES:
+            nested = read_text(root / name)
+            if nested is not None:
+                (probe / name).write_bytes(nested.encode('utf-8', errors='surrogateescape'))
+        hidden = [name for name in (POLICY, DEFAULT, '.gsd-cli/docs/README.md', '.gitignore') if ignored(probe, name)]
+        exposed = [name for name in (WORKING, STATE, JOURNAL, LOCK, '.gsd-cli-tmp-probe', '.planning/.gsd-cli-tmp-probe',
+                                     '.gsd-cli/.gsd-cli-tmp-probe', '.gsd-cli/docs/.gsd-cli-tmp-probe')
+                   if not ignored(probe, name)]
         if hidden or exposed:
-            raise ConfigError('Nested .planning/.gitignore conflicts with migration: '
+            raise ConfigError('Nested ignore rules conflict with the gsd-cli layout: '
                               f'hidden tracked files {hidden}; exposed local files {exposed}. '
-                              'Allow config.default.json and ignore local config/sync/recovery files before init')
+                              'Allow .gsd-cli/ inputs and ignore .gsd-cli/local/ before init')
 
 
 def initialize(root: Path) -> None:
