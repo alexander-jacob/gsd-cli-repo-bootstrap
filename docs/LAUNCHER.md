@@ -100,7 +100,7 @@ Run `gsd-cli init` inside an existing GSD project or a descendant. A `.planning/
 
 Initialization seeds a missing policy from the packaged version-two starter and validates an existing policy. Convert a version-one project policy manually before initialization or launch. [Migration walkthrough](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/blob/main/MIGRATION.md#convert-a-version-one-project-policy)
 
-The existing `.planning/config.json` remains byte-for-byte unchanged during init. Persistent unmanaged settings seed `.planning/config.default.json`; starter `gsd_defaults` fills only missing settings, currently `workflow.compact_content=true`. Repeat initialization preserves project policy and local edits. A malformed policy is an error, never grounds to reset it to package defaults.
+The existing `.planning/config.json` remains byte-for-byte unchanged during init. Persistent unmanaged settings seed `.gsd-cli/config.default.json`; starter `gsd_defaults` fills only missing settings, currently `workflow.compact_content=true`. Repeat initialization preserves project policy and local edits. A malformed policy is an error, never grounds to reset it to package defaults.
 
 For Git projects, init refuses staged working-config changes. Commit or unstage those deliberately first. It removes only `.planning/config.json` from the index, preserves the disk file, and adds narrow ignore rules. When `.planning/` was entirely ignored, exceptions expose only the tracked default. A nested `.planning/.gitignore` conflict must be reconciled before migration.
 
@@ -132,9 +132,9 @@ The tracked default must not contain managed or transient entries; errors name t
 
 Default-only edits propagate locally. A missing working file is recreated. A fresh checkout can start with just policy and default. If a working file and default disagree without a baseline, reconcile their persistent contents before retrying; the launcher does not guess which is newer. A missing tracked default with an existing baseline must be restored.
 
-Writes use individual atomic replacements and a private `.planning/.gsd-cli-journal.json`; the set of files is **not** one atomic filesystem transaction. The next mutating operation resumes an interrupted transaction only if each target still matches its recorded before/after content. If an external edit prevents replay, preserve copies of the edited files and journal, compare the target with the journal's before/after versions, and reconcile intentionally before retrying. Do not delete the journal and then let partial state masquerade as a normal edit.
+Writes use individual atomic replacements and a private `.gsd-cli/local/journal.json`; the set of files is **not** one atomic filesystem transaction. The next mutating operation resumes an interrupted transaction only if each target still matches its recorded before/after content. If an external edit prevents replay, preserve copies of the edited files and journal, compare the target with the journal's before/after versions, and reconcile intentionally before retrying. Do not delete the journal and then let partial state masquerade as a normal edit.
 
-The launcher releases `.gsd-cli.lock` after preparation. Use one active session per worktree. Even the same blueprint can generate different config or agent files after policy edits or an installation update. Help, status, check and sessions do not recover, capture or write config. `status` reports whether recovery is pending.
+The launcher releases `.gsd-cli/local/gsd-cli.lock` after preparation. Use one active session per worktree. Even the same blueprint can generate different config or agent files after policy edits or an installation update. Help, status, check and sessions do not recover, capture or write config. `status` reports whether recovery is pending.
 
 ## Billing and history
 

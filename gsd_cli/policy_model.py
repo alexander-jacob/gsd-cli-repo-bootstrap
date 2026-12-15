@@ -145,7 +145,7 @@ class Runtimes(Strict):
 
 
 class PolicyFile(Strict):
-    """Complete gsd-cli.config.json input.
+    """Complete .gsd-cli/policy.json input.
 
     The domain validator additionally checks that the minimum is a SemVer
     value and reviewer names refer to instances declared in the same runtime.

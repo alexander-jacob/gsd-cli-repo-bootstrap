@@ -4,12 +4,13 @@
 
 | File | Purpose | Track in Git? |
 |---|---|---|
-| `gsd-cli.config.json` | Complete project policy | Yes |
-| `.planning/config.default.json` | Persistent GSD settings outside launcher ownership | Yes |
+| `.gsd-cli/policy.json` | Complete project policy | Yes |
+| `.gsd-cli/config.default.json` | Persistent GSD settings outside launcher ownership | Yes |
 | `.claude/agents/gsd-*.md` generated for covered roles | Project-local Claude model and effort | No, exact owned paths are ignored |
 | `.planning/config.json` | Effective working configuration | No |
-| `.planning/.gsd-cli-sync.json` | Synchronization baseline and ownership | No |
-| `.planning/.gsd-cli.lock` / `.gsd-cli-journal.json` | Lock and interrupted-write recovery | No |
+| `.gsd-cli/docs/*.md` | Blueprint pages written by `gsd-cli docs` | Yes |
+| `.gsd-cli/local/sync.json` | Synchronization baseline and ownership | No, `.gsd-cli/local/` is ignored |
+| `.gsd-cli/local/gsd-cli.lock` / `journal.json` | Lock and interrupted-write recovery | No, `.gsd-cli/local/` is ignored |
 
 `init` seeds policy and persistent defaults while preserving the working config.
 When migrating a tracked working config, it removes that file from the Git index
@@ -58,4 +59,21 @@ Both runtimes launch with full permission bypass by default. Add `--secure` to o
 
 ## Persistent changes and upgrades
 
-Keep policy changes in `gsd-cli.config.json`. Review persistent GSD edits in `.planning/config.default.json`. Package upgrades preserve both files. The selected blueprint and installed catalog determine which paths the launcher owns during a launch. Changing the selected runtime or blueprint alone should leave the tracked default stable. See the [launcher reference](LAUNCHER.md#automatic-capture-and-recovery) for conflicts and Claude file cleanup.
+Keep policy changes in `.gsd-cli/policy.json`. Review persistent GSD edits in `.gsd-cli/config.default.json`. Package upgrades preserve both files. The selected blueprint and installed catalog determine which paths the launcher owns during a launch. Changing the selected runtime or blueprint alone should leave the tracked default stable. See the [launcher reference](LAUNCHER.md#automatic-capture-and-recovery) for conflicts and Claude file cleanup.
+
+## Moving from 3.x
+
+gsd-cli 4.0.0 keeps all its project files in `.gsd-cli/`. A 3.x project used
+`gsd-cli.config.json`, `.planning/config.default.json`, `.gsd-cli/*.md` and the
+`.planning/.gsd-cli-sync.json`, `.gsd-cli-journal.json` and `.gsd-cli.lock`
+files. Every command except `init` refuses to run on that layout and says so.
+
+- Run `gsd-cli init`. It moves the files in one journaled transaction, prints a
+  `Moved OLD -> NEW` line for each, and removes the obsolete gsd-cli rules from
+  `.gitignore`. If an old and a new file both exist and differ, it refuses and
+  writes nothing.
+- Commit `.gsd-cli/` together with the deleted old files and `.gitignore`.
+- Every collaborator must upgrade gsd-cli before that commit lands. A 3.x
+  `init` on a migrated project would seed a fresh `gsd-cli.config.json` in the
+  root.
+- An interrupted `init` is finished by the next one.
