@@ -960,8 +960,36 @@ def validate_agent_ignores(root: Path, repository: AgentGit | None, candidate: b
 
 
 
+CONFIG_BLOCK_HEADER = '# gsd-cli project configuration'
+LEGACY_RULES = ('!/gsd-cli.config.json', '!/.planning/config.default.json',
+                '/.planning/.gsd-cli-*', '/.planning/.gsd-cli.lock', '/.gsd-cli-tmp-*')
+
+
+def strip_legacy_rules(text: str) -> str:
+    """Remove 3.x rules from gsd-cli configuration blocks; an emptied block goes with its leading blank line."""
+    lines = text.splitlines(keepends=True)
+    result: list[str] = []
+    index = 0
+    while index < len(lines):
+        if lines[index].strip() != CONFIG_BLOCK_HEADER:
+            result.append(lines[index])
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines) and lines[end].strip() and not lines[end].lstrip().startswith('#'):
+            end += 1
+        kept = [line for line in lines[index + 1:end] if line.strip() not in LEGACY_RULES]
+        if kept:
+            result.append(lines[index])
+            result.extend(kept)
+        elif result and not result[-1].strip():
+            result.pop()
+        index = end
+    return ''.join(result)
+
+
 def ignore_text(root: Path) -> str:
-    original = read_text(root / '.gitignore') or ''
+    original = strip_legacy_rules(read_text(root / '.gitignore') or '')
     lines = original.splitlines()
     additions = []
     # Reopen rules must follow earlier rules, even when their text already exists.

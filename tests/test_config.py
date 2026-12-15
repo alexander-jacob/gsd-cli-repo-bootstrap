@@ -1219,6 +1219,32 @@ class LegacyRecoveryTests(ConfigTests):
         self.assertFalse((self.root / config.LEGACY.journal).exists())
 
 
+class LegacyIgnoreTests(unittest.TestCase):
+    def test_removes_rules_only_inside_blocks(self):
+        text = ('/.gsd-cli-tmp-*\n\n# gsd-cli project configuration\n!/.planning/\n/.planning/*\n'
+                '!/gsd-cli.config.json\n/.planning/config.json\n/.gsd-cli-tmp-*\n')
+        self.assertEqual(config.strip_legacy_rules(text),
+                         '/.gsd-cli-tmp-*\n\n# gsd-cli project configuration\n!/.planning/\n/.planning/*\n'
+                         '/.planning/config.json\n')
+
+    def test_cleans_every_block_and_drops_emptied_ones(self):
+        text = ('a\n\n# gsd-cli project configuration\n!/gsd-cli.config.json\n\n'
+                '# gsd-cli project configuration\n/.gsd-cli-tmp-*\n/x\n')
+        self.assertEqual(config.strip_legacy_rules(text), 'a\n\n# gsd-cli project configuration\n/x\n')
+
+    def test_agent_block_ends_config_block_and_is_untouched(self):
+        agents = '# BEGIN gsd-cli generated Claude agents\n/.gsd-cli-tmp-*\n# END gsd-cli generated Claude agents\n'
+        text = '# gsd-cli project configuration\n/.gsd-cli-tmp-*\n' + agents
+        self.assertEqual(config.strip_legacy_rules(text), agents)
+        text = 'x\n\n# gsd-cli project configuration\n/.gsd-cli-tmp-*\n/y\n' + agents
+        self.assertEqual(config.strip_legacy_rules(text), 'x\n\n# gsd-cli project configuration\n/y\n' + agents)
+
+    def test_crlf_preserved(self):
+        text = 'a\r\n\r\n# gsd-cli project configuration\r\n/.gsd-cli-tmp-*\r\n/x\r\n'
+        self.assertEqual(config.strip_legacy_rules(text), 'a\r\n\r\n# gsd-cli project configuration\r\n/x\r\n')
+        self.assertEqual(config.strip_legacy_rules('a\r\n\r\n# gsd-cli project configuration\r\n/.gsd-cli-tmp-*\r\n'), 'a\r\n')
+
+
 class MigrationTests(ConfigTests):
     """init moves a 3.x project into .gsd-cli/ in one recoverable transaction."""
 
@@ -1285,6 +1311,23 @@ class MigrationTests(ConfigTests):
         self.assertFalse((self.root / '.planning/.gsd-cli.lock').exists())
         self.assertFalse((self.root / config.JOURNAL).exists())
         self.assertFalse(config.is_legacy(self.root))
+        before = self.file_snapshot()
+        self.assertEqual(config.initialize(self.root), [])
+        self.assertEqual(self.file_snapshot(), before)
+        rules = (self.root / '.gitignore').read_text().splitlines()
+        for rule in config.LEGACY_RULES:
+            self.assertNotIn(rule, rules)
+        self.assertIn('!/.planning/', rules)
+        self.assertIn('/.planning/*', rules)
+
+    def test_migration_keeps_planning_ignored_by_block_rules(self):
+        self.legacy_project()
+        (self.root / '.gitignore').write_text(self.IGNORE_3X)
+        config.initialize(self.root)
+        self.assertTrue(config.ignored(self.root, '.planning/STATE.md'))
+        text = (self.root / '.gitignore').read_text()
+        for rule in config.LEGACY_RULES:
+            self.assertNotIn(rule, text.splitlines())
         before = self.file_snapshot()
         self.assertEqual(config.initialize(self.root), [])
         self.assertEqual(self.file_snapshot(), before)
