@@ -99,11 +99,11 @@ def validate_review(review, path):
 def validate(p: dict) -> None:
     obj(p, 'policy')
     if type(p.get('schema_version')) is int and p['schema_version'] == 1:
-        raise PolicyError('schema_version: manually convert the version-one policy in gsd-cli.config.json '
+        raise PolicyError('schema_version: manually convert the version-one policy in .gsd-cli/policy.json '
                           'to version 2 (see MIGRATION.md)')
     if 'gsd' not in p:
         raise PolicyError('gsd.min_version is required; add "gsd": {"min_version": "1.25.0"} '
-                          'to gsd-cli.config.json, choosing the minimum your project requires')
+                          'to .gsd-cli/policy.json, choosing the minimum your project requires')
     if type(p.get('schema_version')) is not int or p['schema_version'] != 2:
         raise PolicyError('schema_version: expected 2')
     obj(p, 'policy', ('gsd', 'schema_version', 'runtimes', 'gsd_defaults'))

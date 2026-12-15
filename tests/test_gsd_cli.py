@@ -92,16 +92,95 @@ Path(os.environ['GSD_TEST_LOG']).write_text(json.dumps({
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def policy(self):
-        return json.loads((self.project / 'gsd-cli.config.json').read_text())
+        return json.loads((self.project / '.gsd-cli/policy.json').read_text())
 
     def put_policy(self, policy):
-        (self.project / 'gsd-cli.config.json').write_text(json.dumps(policy))
+        (self.project / '.gsd-cli').mkdir(exist_ok=True)
+        (self.project / '.gsd-cli/policy.json').write_text(json.dumps(policy))
 
     def snapshot(self):
-        return {str(p.relative_to(self.project)): p.read_bytes() for p in self.project.rglob('*') if p.is_file() and p.name != '.gsd-cli.lock'}
+        return {str(p.relative_to(self.project)): p.read_bytes() for p in self.project.rglob('*') if p.is_file() and p.name != 'gsd-cli.lock'}
 
 
 class GsdCliTestCase(GsdCliFixture):
+    def make_legacy_project(self):
+        result = self.run_launcher("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for new, old in ((".gsd-cli/policy.json", "gsd-cli.config.json"),
+                         (".gsd-cli/config.default.json", ".planning/config.default.json"),
+                         (".gsd-cli/local/sync.json", ".planning/.gsd-cli-sync.json")):
+            (self.project / new).rename(self.project / old)
+        for lock in self.project.rglob("gsd-cli.lock"):
+            lock.unlink()
+        import shutil
+        shutil.rmtree(self.project / ".gsd-cli")
+
+    def assert_refused(self, args, **kwargs):
+        before = self.snapshot()
+        dirs = sorted(str(p.relative_to(self.project)) for p in self.project.rglob("*") if p.is_dir())
+        result = self.run_launcher(*args, **kwargs)
+        self.assertNotEqual(result.returncode, 0, args)
+        self.assertIn("run 'gsd-cli init'", result.stdout + result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(sorted(str(p.relative_to(self.project)) for p in self.project.rglob("*") if p.is_dir()), dirs)
+        self.assertEqual(list(self.project.rglob("*.lock")), [])
+        return result
+
+    def test_every_non_init_command_refuses_legacy_layout_without_writes(self):
+        self.make_legacy_project()
+        for args in (['status'], ['status', '--json'], ['check'], ['policy'], ['policy', '--json'],
+                     ['sessions'], ['sessions', '--json'], ['docs'], ['docs', '--check', '--json'],
+                     ['claude', 'medium', '--config'], ['codex', 'medium', '--config', '--json'],
+                     ['claude', 'medium'], ['codex', 'medium']):
+            with self.subTest(args=args):
+                result = self.assert_refused(args)
+                if '--json' in args:
+                    envelope = json.loads(result.stdout)
+                    self.assertFalse(envelope['ok'])
+                    self.assertEqual(envelope['error']['kind'], 'config')
+
+    def test_init_migrates_legacy_project_and_status_then_succeeds(self):
+        self.make_legacy_project()
+        result = self.run_launcher("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Moved gsd-cli.config.json -> .gsd-cli/policy.json", result.stdout)
+        self.assertIn("Moved .planning/config.default.json -> .gsd-cli/config.default.json", result.stdout)
+        self.assertIn("Old paths now show as deleted in Git; commit them together with .gsd-cli/.", result.stdout)
+        self.assertFalse((self.project / "gsd-cli.config.json").exists())
+        status = self.run_launcher("status")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        again = self.run_launcher("init")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("Moved", again.stdout)
+
+    def test_init_resuming_interrupted_migration_reports_moves(self):
+        from unittest import mock
+        from gsd_cli import config
+        self.make_legacy_project()
+        original = config.atomic_write
+        writes = []
+
+        def interrupt(path, content, **kwargs):
+            if path != self.project.resolve() / config.JOURNAL:
+                if writes:
+                    raise OSError("interrupted")
+                writes.append(path)
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, "atomic_write", side_effect=interrupt), self.assertRaises(OSError):
+            config.initialize(self.project.resolve())
+        self.assertTrue((self.project / config.JOURNAL).exists())
+        result = self.run_launcher("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Moved gsd-cli.config.json -> .gsd-cli/policy.json", result.stdout)
+        self.assertIn("Old paths now show as deleted in Git; commit them together with .gsd-cli/.", result.stdout)
+        self.assertFalse((self.project / "gsd-cli.config.json").exists())
+
+    def test_tui_refuses_legacy_layout(self):
+        if importlib.util.find_spec("textual") is None:
+            self.skipTest("tui extra not installed")
+        self.make_legacy_project()
+        self.assert_refused(['tui'])
+
     def test_tui_without_textual_explains_extra(self):
         blocked = self.root / "blocked"
         (blocked / "textual").mkdir(parents=True)
@@ -153,7 +232,7 @@ class GsdCliTestCase(GsdCliFixture):
         self.initialize()
         self.assertEqual(self.config_path.read_bytes(), before)
         self.assertEqual(self.policy()['schema_version'], 2)
-        self.assertEqual(json.loads((self.project / '.planning/config.default.json').read_text())['custom'], {'keep': True})
+        self.assertEqual(json.loads((self.project / '.gsd-cli/config.default.json').read_text())['custom'], {'keep': True})
 
     def test_init_on_bare_planning_from_subdirectory(self):
         self.config_path.unlink()
@@ -162,16 +241,16 @@ class GsdCliTestCase(GsdCliFixture):
         result = self.run_launcher('init', cwd=self.project / 'src')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.policy()['schema_version'], 2)
-        self.assertTrue((self.project / '.planning/config.default.json').exists())
+        self.assertTrue((self.project / '.gsd-cli/config.default.json').exists())
         self.assertTrue((self.project / '.gitignore').exists())
         self.assertFalse(self.config_path.exists())
-        self.assertFalse((self.project / 'src/gsd-cli.config.json').exists())
+        self.assertFalse((self.project / 'src/.gsd-cli/policy.json').exists())
 
     def test_status_still_requires_config_on_bare_planning(self):
         self.config_path.unlink()
         result = self.run_launcher('status')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('expected .planning/config.json', result.stderr)
+        self.assertIn('expected .planning/config.json, .gsd-cli/policy.json or .gsd-cli/config.default.json', result.stderr)
 
     def test_runtime_requires_its_own_blueprint(self):
         self.initialize()
@@ -325,7 +404,7 @@ class GsdCliTestCase(GsdCliFixture):
     def test_capture_default_stability_and_read_only_status(self):
         self.initialize()
         self.assertEqual(self.run_launcher('codex', 'medium').returncode, 0)
-        default = self.project / '.planning/config.default.json'
+        default = self.project / '.gsd-cli/config.default.json'
         before = default.read_bytes()
         self.assertEqual(self.run_launcher('claude', 'medium').returncode, 0)
         self.assertEqual(default.read_bytes(), before)
@@ -343,7 +422,7 @@ class GsdCliTestCase(GsdCliFixture):
     def test_fresh_checkout_works_without_working_or_baseline(self):
         self.initialize()
         self.config_path.unlink()
-        (self.project / '.planning/.gsd-cli-sync.json').unlink()
+        (self.project / '.gsd-cli/local/sync.json').unlink()
         self.assertEqual(self.run_launcher('status').returncode, 0)
         result = self.run_launcher('codex', 'medium')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -415,12 +494,12 @@ class GsdCliTestCase(GsdCliFixture):
 
     def test_unsupported_gsd_blocks_before_capture_recovery_logs_or_exec(self):
         self.initialize()
-        (self.project / '.planning/.gsd-cli.lock').unlink()
+        (self.project / '.gsd-cli/local/gsd-cli.lock').unlink()
         w = self.config()
         w['pending_capture'] = True
         self.config_path.write_text(json.dumps(w))
         # A pending journal must not be replayed or even parsed by this failure.
-        (self.project / '.planning/.gsd-cli-journal.json').write_text('pending recovery')
+        (self.project / '.gsd-cli/local/journal.json').write_text('pending recovery')
         (self.home / '.codex/gsd-core/VERSION').write_text('1.18.0')
         before = self.snapshot()
         for extra in ((), ('--secure',)):
@@ -430,7 +509,7 @@ class GsdCliTestCase(GsdCliFixture):
             self.assertIn('1.25.0', result.stderr)
             self.assertIn('gsd-cli check codex', result.stderr)
             self.assertEqual(self.snapshot(), before)
-            self.assertFalse((self.project / '.planning/.gsd-cli.lock').exists())
+            self.assertFalse((self.project / '.gsd-cli/local/gsd-cli.lock').exists())
             self.assertFalse(self.log.exists())
             self.assertFalse((self.root / 'state').exists())
         result = self.run_launcher('check')
@@ -497,7 +576,7 @@ class GsdCliTestCase(GsdCliFixture):
         self.initialize_docs()
         first = self.run_launcher('docs')
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn('created .gsd-cli/README.md', first.stdout)
+        self.assertIn('created .gsd-cli/docs/README.md', first.stdout)
         result = self.run_launcher('docs', '--check')
         self.assertEqual((result.returncode, result.stdout.strip()), (0, 'Pages are current.'))
         self.assertEqual(self.run_launcher('docs').stdout.strip(), 'Pages are current.')
@@ -507,7 +586,7 @@ class GsdCliTestCase(GsdCliFixture):
         self.initialize_docs()
         result = self.run_launcher('docs', '--check')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('would create .gsd-cli/README.md', result.stdout)
+        self.assertIn('would create .gsd-cli/docs/README.md', result.stdout)
         self.assertIn('Pages are out of date; run gsd-cli docs and commit .gsd-cli/.', result.stdout)
         self.assertEqual(self.run_launcher('docs').returncode, 0)
         install_docs_gsd(self.home / '.claude', '1.26.0')
@@ -519,7 +598,7 @@ class GsdCliTestCase(GsdCliFixture):
     def test_docs_check_names_a_non_first_disagreeing_marker(self):
         self.initialize_docs()
         self.assertEqual(self.run_launcher('docs').returncode, 0)
-        page = self.project / '.gsd-cli/codex-low.md'
+        page = self.project / '.gsd-cli/docs/codex-low.md'
         page.write_text(page.read_text().replace('claude=1.25.0', 'claude=1.24.0', 1))
         result = self.run_launcher('docs', '--check')
         self.assertEqual(result.returncode, 1)

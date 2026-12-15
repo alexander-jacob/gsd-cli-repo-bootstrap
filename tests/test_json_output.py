@@ -31,7 +31,7 @@ class JsonErrorTests(fixtures.GsdCliFixture):
         self.assertEqual(result.returncode, 2)
         body = self.envelope(result)
         self.assertEqual((body['command'], body['error']['kind']), ('docs', 'usage'))
-        self.assertFalse((self.project / '.gsd-cli').exists())
+        self.assertFalse((self.project / '.gsd-cli/docs').exists())
 
     def test_docs_check_json_reports_drift(self):
         self.initialize_docs()
@@ -39,7 +39,7 @@ class JsonErrorTests(fixtures.GsdCliFixture):
         body = self.envelope(result)
         self.assertEqual((result.returncode, body['ok'], body['data']['reason'], body['error']['kind']),
                          (1, False, 'drift', 'requirements'))
-        self.assertIn({'path': '.gsd-cli/README.md', 'action': 'create'}, body['data']['files'])
+        self.assertIn({'path': '.gsd-cli/docs/README.md', 'action': 'create'}, body['data']['files'])
         schema = json.loads(self.run_launcher('schema', 'docs', cwd=self.root).stdout)
         Draft202012Validator(schema).validate(body)
         self.assertEqual(self.run_launcher('docs').returncode, 0)
@@ -57,7 +57,7 @@ class JsonErrorTests(fixtures.GsdCliFixture):
         result = self.run_launcher('init', '--json')
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.envelope(result)['command'], None)
-        self.assertFalse((self.project / 'gsd-cli.config.json').exists())
+        self.assertFalse((self.project / '.gsd-cli/policy.json').exists())
 
     def test_outside_project_is_config_error(self):
         result = self.run_launcher('status', '--json', cwd=self.root)
@@ -110,7 +110,7 @@ class JsonErrorTests(fixtures.GsdCliFixture):
 
     def test_policy_and_schema_are_selectable_blueprint_names(self):
         self.initialize()
-        path = self.project / 'gsd-cli.config.json'
+        path = self.project / '.gsd-cli/policy.json'
         original = json.loads(path.read_text(encoding='utf-8'))
         for name in ('policy', 'schema'):
             policy = copy.deepcopy(original)
@@ -128,7 +128,7 @@ class JsonErrorTests(fixtures.GsdCliFixture):
 
     def test_policy_error_is_policy_envelope(self):
         self.initialize()
-        (self.project / 'gsd-cli.config.json').write_text('{}', encoding='utf-8')
+        (self.project / '.gsd-cli/policy.json').write_text('{}', encoding='utf-8')
         result = self.run_launcher('claude', 'medium', '--config', '--json')
         self.assertEqual(result.returncode, 1)
         body = self.envelope(result)
@@ -177,7 +177,7 @@ class JsonReadTests(fixtures.GsdCliFixture):
         self.initialize()
         text = self.run_launcher('policy')
         self.assertEqual(text.returncode, 0)
-        self.assertEqual(text.stdout, f'Policy valid: {self.project}/gsd-cli.config.json\n')
+        self.assertEqual(text.stdout, f'Policy valid: {self.project}/.gsd-cli/policy.json\n')
         env = PolicyEnvelope.model_validate_json(self.run_launcher('policy', '--json').stdout, strict=True)
         self.assertEqual(env.data.policy, self.policy())
         self.assertEqual(env.data.differs_from_shipped, [])

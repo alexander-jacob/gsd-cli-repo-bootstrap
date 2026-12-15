@@ -32,6 +32,25 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Changed
+
+- **Breaking layout change; needs 4.0.0.** gsd-cli now keeps all its project files in `.gsd-cli/`:
+
+  | Before | Now | Git |
+  |---|---|---|
+  | `gsd-cli.config.json` | `.gsd-cli/policy.json` | tracked |
+  | `.planning/config.default.json` | `.gsd-cli/config.default.json` | tracked |
+  | `.gsd-cli/*.md` (blueprint pages) | `.gsd-cli/docs/*.md` | tracked |
+  | `.planning/.gsd-cli-sync.json` | `.gsd-cli/local/sync.json` | ignored |
+  | `.planning/.gsd-cli-journal.json` | `.gsd-cli/local/journal.json` | ignored |
+  | `.planning/.gsd-cli.lock` | `.gsd-cli/local/gsd-cli.lock` | ignored |
+
+  `.planning/config.json` and `.claude/agents/*.md` are unchanged. Temporary files named `.gsd-cli-tmp-*` are ignored by an unanchored rule.
+- `gsd-cli init` migrates a 3.x project in one journaled transaction and prints a `Moved OLD -> NEW` line per file. An interrupted `init` is completed by the next one. If an old and a new file both exist and differ, it refuses and writes nothing. It removes the obsolete gsd-cli rules from `# gsd-cli project configuration` blocks in `.gitignore` and keeps the `!/.planning/` and `/.planning/*` pair.
+- Every other command on a 3.x project fails with `This project uses the gsd-cli 3.x layout; run 'gsd-cli init' to move gsd-cli files into .gsd-cli/`.
+- `gsd-cli docs` writes the blueprint pages into `.gsd-cli/docs/`.
+- Every collaborator must upgrade before the migration commit lands: a 3.x `gsd-cli init` on a migrated project would seed a fresh root policy. See [Moving from 3.x](docs/configuration.md#moving-from-3x).
+
 ## [3.2.1](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/tag/v3.2.1) — 2026-12-15
 
 ### Fixed

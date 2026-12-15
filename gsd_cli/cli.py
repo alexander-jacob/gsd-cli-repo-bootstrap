@@ -48,11 +48,14 @@ def cli():
 def init_command():
     """Seed project policy and migrate persistent GSD defaults."""
     root = config.discover(allow_bare=True)
-    config.initialize(root)
+    moved = config.initialize(root)
     click.echo(f'Initialized {root}. Existing project policy and working config are preserved.\n'
-               'Review the runtime blueprints in gsd-cli.config.json before the first launch.\n'
-               'Review and commit gsd-cli.config.json, .planning/config.default.json, .gitignore, '
-               'and the config.json index removal (if previously tracked).')
+               'Review the runtime blueprints in .gsd-cli/policy.json before the first launch.\n'
+               'Review and commit .gsd-cli/, .gitignore, and the config.json index removal (if previously tracked).')
+    for old, new in moved:
+        click.echo(f'Moved {old} -> {new}')
+    if moved:
+        click.echo('Old paths now show as deleted in Git; commit them together with .gsd-cli/.')
 
 
 @cli.command('status')
@@ -60,6 +63,7 @@ def init_command():
 def status_command(as_json):
     """Read effective configuration, or defaults in a fresh checkout."""
     root = config.discover()
+    config.require_current_layout(root)
     path = root / config.WORKING
     if not path.exists():
         path = root / config.DEFAULT
@@ -77,6 +81,7 @@ def status_command(as_json):
 def check_command(runtime, as_json):
     """Check installed GSD against project requirements (both runtimes by default)."""
     root = config.discover()
+    config.require_current_layout(root)
     policy = project_policy(root)
     minimum = policy['gsd']['min_version']
     results = [check_installation(root, rt, minimum) for rt in ((runtime,) if runtime else RUNTIMES)]
@@ -99,6 +104,7 @@ def check_command(runtime, as_json):
 def policy_command(as_json):
     """Validate project policy and show it."""
     root = config.discover()
+    config.require_current_layout(root)
     policy = project_policy(root)
     path = root / config.POLICY
     if as_json:
@@ -131,6 +137,7 @@ def docs_command(check_only, as_json):
     if as_json and not check_only:
         raise click.UsageError('--json requires --check: gsd-cli docs --check --json')
     root = config.discover()
+    config.require_current_layout(root)
     project_policy(root)
     result = docs.check(root) if check_only else docs.generate(root)
     failed = check_only and result.reason != 'ok'
@@ -167,6 +174,7 @@ def schema_command(name):
 def sessions_command(args):
     """Read recent sessions: [claude|codex] [--pick [N]] [--json]."""
     root = config.discover()
+    config.require_current_layout(root)
     runtimes, picking, pick, as_json = sessions.parse_args(list(args))
     if as_json:
         emit(SessionsEnvelope(ok=True, data=sessions.report(root, runtimes, picking, pick)))
@@ -191,6 +199,7 @@ def tui_extra_message(version: str) -> str:
 def tui_command(phase):
     """Follow live cross-AI reviews and reopen past runs (read-only)."""
     root = config.discover()
+    config.require_current_layout(root)
     try:
         from . import tui
     except ImportError as exc:
@@ -260,6 +269,7 @@ def runtime_command(runtime: str):
         forwarded = ctx.obj.get('forwarded', [])
         guard_project_location(runtime, forwarded)
         root = config.discover()
+        config.require_current_layout(root)
         policy = project_policy(root)
         selected = select_blueprint(policy, runtime, blueprint)
         argv = launch_arguments(runtime, selected['session'], secure, forwarded)

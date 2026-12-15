@@ -11,7 +11,7 @@ import os
 import stat
 import subprocess
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,14 +20,55 @@ from .claude_agents import (AgentError, check_agent_path, check_project_identiti
 from .policy import PHASES, RUNTIMES, TRANSIENT, is_agent_name, load_default, resolve, validate
 from .versions import installation_dir
 
-POLICY = 'gsd-cli.config.json'
+
+
+@dataclass(frozen=True)
+class Layout:
+    """Project-relative locations of the files gsd-cli owns."""
+    policy: str
+    default: str
+    state: str
+    journal: str
+    lock: str
+    docs: str
+
+
+CURRENT = Layout('.gsd-cli/policy.json', '.gsd-cli/config.default.json',
+                 '.gsd-cli/local/sync.json', '.gsd-cli/local/journal.json',
+                 '.gsd-cli/local/gsd-cli.lock', '.gsd-cli/docs')
+LEGACY = Layout('gsd-cli.config.json', '.planning/config.default.json',
+                '.planning/.gsd-cli-sync.json', '.planning/.gsd-cli-journal.json',
+                '.planning/.gsd-cli.lock', '.gsd-cli')
+POLICY, DEFAULT, STATE, JOURNAL, LOCK = (CURRENT.policy, CURRENT.default, CURRENT.state,
+                                         CURRENT.journal, CURRENT.lock)
 WORKING = '.planning/config.json'
-DEFAULT = '.planning/config.default.json'
-STATE = '.planning/.gsd-cli-sync.json'
-JOURNAL = '.planning/.gsd-cli-journal.json'
-LOCK = '.planning/.gsd-cli.lock'
 MISSING = object()
-TARGETS = (POLICY, DEFAULT, WORKING, STATE, '.gitignore')
+JOURNAL_VERSION = 3
+
+
+def targets(layout: Layout) -> tuple[str, ...]:
+    return (layout.policy, layout.default, WORKING, layout.state, '.gitignore')
+
+
+TARGETS = targets(CURRENT)
+LEGACY_JSON = (LEGACY.policy, LEGACY.default, LEGACY.state)
+
+
+def is_page_path(name: str) -> bool:
+    """`.gsd-cli/<n>.md` (3.x page location) or `.gsd-cli/docs/<n>.md`."""
+    directory, _, rest = name.rpartition('/')
+    return (directory in (LEGACY.docs, CURRENT.docs) and rest.endswith('.md')
+            and len(rest) > 3 and not rest.startswith('.'))
+
+
+def is_legacy_deletion(name: str) -> bool:
+    """Paths a version 3 transaction may delete: 3.x JSON files and 3.x page locations."""
+    return name in LEGACY_JSON or (is_page_path(name) and name.count('/') == 1)
+
+
+def is_v3_target(name: str) -> bool:
+    """Non-agent paths a version 3 journal may name: current targets plus migration moves."""
+    return name in TARGETS or name in LEGACY_JSON or is_page_path(name)
 
 
 class ConfigError(ValueError):
@@ -36,6 +77,49 @@ class ConfigError(ValueError):
 
 class CatalogError(ConfigError):
     """The selected installation cannot supply a usable blueprint catalog."""
+
+
+LEGACY_MESSAGE = ("This project uses the gsd-cli 3.x layout; run 'gsd-cli init' "
+                  "to move gsd-cli files into .gsd-cli/")
+
+
+def legacy_pages(root: Path) -> list[str]:
+    """`.gsd-cli/<name>.md` regular files carrying the docs marker (the 3.x page location)."""
+    from .docs_render import parse_marker
+    directory = root / LEGACY.docs
+    if not directory.is_dir() or directory.is_symlink():
+        return []
+    pages = []
+    for path in sorted(directory.glob('*.md')):
+        if path.is_symlink() or not path.is_file() or not is_page_path(f'{LEGACY.docs}/{path.name}'):
+            continue
+        try:
+            content = read_bytes(path)
+        except (ConfigError, OSError):
+            continue
+        if content is not None and parse_marker(content.decode('utf-8', errors='surrogateescape')) is not None:
+            pages.append(f'{LEGACY.docs}/{path.name}')
+    return pages
+
+
+def legacy_files(root: Path) -> dict[str, str]:
+    """Existing 3.x path -> new path; the journal and lock are handled separately."""
+    moves = {old: new for old, new in ((LEGACY.policy, CURRENT.policy), (LEGACY.default, CURRENT.default),
+                                       (LEGACY.state, CURRENT.state))
+             if (root / old).exists() or (root / old).is_symlink()}
+    for page in legacy_pages(root):
+        moves[page] = f'{CURRENT.docs}/{page.rsplit("/", 1)[1]}'
+    return moves
+
+
+def is_legacy(root: Path) -> bool:
+    journal = root / LEGACY.journal
+    return bool(legacy_files(root)) or journal.exists() or journal.is_symlink()
+
+
+def require_current_layout(root: Path) -> None:
+    if is_legacy(root):
+        raise ConfigError(LEGACY_MESSAGE)
 
 
 def discover(start: Path | None = None, allow_bare: bool = False) -> Path:
@@ -49,7 +133,7 @@ def discover(start: Path | None = None, allow_bare: bool = False) -> Path:
         stop = Path(toplevel.stdout.strip()).resolve() if toplevel.returncode == 0 else None
         home = Path.home().resolve()
     for root in roots:
-        if any((root / name).exists() for name in (WORKING, DEFAULT, POLICY)):
+        if any((root / name).exists() for name in (WORKING, DEFAULT, POLICY, LEGACY.default, LEGACY.policy)):
             return root
         if bare and root != home and (root / '.planning').is_dir():
             return root
@@ -58,7 +142,7 @@ def discover(start: Path | None = None, allow_bare: bool = False) -> Path:
     if allow_bare:
         raise ConfigError('No GSD project found: run a GSD command such as gsd-map-codebase '
                           'or gsd-new-project first to create .planning/')
-    raise ConfigError('No GSD project found: expected .planning/config.json or config.default.json')
+    raise ConfigError('No GSD project found: expected .planning/config.json, .gsd-cli/policy.json or .gsd-cli/config.default.json')
 
 
 def safe_path(path: Path) -> None:
@@ -159,10 +243,20 @@ def fsync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def ensure_home(root: Path) -> None:
+    """Create .gsd-cli/ and .gsd-cli/local/, refusing symlinks."""
+    for name in ('.gsd-cli', '.gsd-cli/local'):
+        directory = root / name
+        safe_path(directory)
+        if not directory.is_dir():
+            directory.mkdir()
+            fsync_directory(directory.parent)
+
+
 @contextmanager
-def locked(root: Path):
-    safe_path(root / LOCK)
-    with (root / LOCK).open('a') as handle:
+def flocked(path: Path):
+    safe_path(path)
+    with path.open('a') as handle:
         os.fchmod(handle.fileno(), 0o600)
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -172,6 +266,25 @@ def locked(root: Path):
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextmanager
+def locked(root: Path, *, legacy: bool = False):
+    """Hold the project lock; legacy (init only) first also takes the 3.x lock.
+
+    Lock order is always the 3.x lock, then the current one. The 3.x lock is
+    taken only when .planning/ exists (it is never created here) and before
+    .gsd-cli/ is created, so a running 3.x process blocks init without changes.
+    The 3.x lock file is removed again while still held.
+    """
+    with ExitStack() as stack:
+        if legacy and (root / '.planning').is_dir():
+            path = root / LEGACY.lock
+            stack.enter_context(flocked(path))
+            stack.callback(lambda: path.unlink(missing_ok=True))
+        ensure_home(root)
+        stack.enter_context(flocked(root / LOCK))
+        yield
 
 
 def json_equal(left, right) -> bool:
@@ -255,10 +368,10 @@ def valid_owned(path: tuple) -> bool:
             or path in (('review', 'default_reviewers'), ('review', 'parallel_lanes')))
 
 
-def load_state(root: Path):
-    if not (root / STATE).exists():
+def load_state(root: Path, layout: Layout = CURRENT):
+    if not (root / layout.state).exists():
         return None
-    return validate_state(read_json(root / STATE))
+    return validate_state(read_json(root / layout.state))
 
 
 def validate_state(state: dict) -> dict:
@@ -323,7 +436,8 @@ def journal_images(name: str, entry: dict, version: int) -> tuple[bytes | None, 
     images = []
     for field in ('before', 'after'):
         value = entry[field]
-        if value is None and (field == 'before' or is_agent_path(name)):
+        if value is None and (field == 'before' or is_agent_path(name)
+                              or (version == JOURNAL_VERSION and is_legacy_deletion(name))):
             images.append(None)
         elif isinstance(value, str):
             try:
@@ -335,11 +449,16 @@ def journal_images(name: str, entry: dict, version: int) -> tuple[bytes | None, 
     return tuple(images)
 
 
-def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool) -> None:
+def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool, layout: Layout = CURRENT) -> None:
     agent_paths = {name for name in entries if is_agent_path(name)}
-    if STATE in entries:
+    if layout.state in entries:
+        images = list(entries[layout.state])
+        if images[0] is None and layout == CURRENT and LEGACY.state in entries:
+            # Migration moves the 3.x state: its preimage holds the previous
+            # ownership. The deletion itself is no ownership transition.
+            images[0] = entries[LEGACY.state][0]
         maps = []
-        for image in entries[STATE]:
+        for image in images:
             try:
                 state = validate_state(json.loads(image, parse_constant=reject_constant)) if image is not None else {}
             except ValueError as exc:
@@ -347,7 +466,7 @@ def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool) -> Non
             maps.append(state.get('claude_agents', {}))
         previous, desired = maps
     elif agent_paths:
-        previous = desired = (load_state(root) or {}).get('claude_agents', {})
+        previous = desired = (load_state(root, layout) or {}).get('claude_agents', {})
     else:
         return
     # Ownership transitions must be supported by a journal target. Forgetting
@@ -383,26 +502,61 @@ def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool) -> Non
         validate_agent_ignores(root, agent_git(root), final_ignore, desired, current_ignore == final_ignore)
 
 
-def recover(root: Path) -> None:
-    safe_path(root / JOURNAL)
-    if not (root / JOURNAL).exists():
-        return
-    journal = read_json(root / JOURNAL)
+def journal_moves(entries: dict) -> list[tuple[str, str]]:
+    """The 3.x (old, new) pairs a replayed journal moved: legacy deletions whose new path it created."""
+    moves = {LEGACY.policy: POLICY, LEGACY.default: DEFAULT, LEGACY.state: STATE}
+    moved = []
+    for name, (_, after) in entries.items():
+        if after is not None or not is_legacy_deletion(name):
+            continue
+        new = moves.get(name) or f'{CURRENT.docs}/{name.rsplit("/", 1)[1]}'
+        if new in entries and entries[new][0] is None:
+            moved.append((name, new))
+    return sorted(moved)
+
+
+def recover(root: Path, layout: Layout = CURRENT) -> list[tuple[str, str]]:
+    """Replay the journal at `layout`; returns the 3.x (old, new) pairs it moved."""
+    # 3.x wrote versions 1 and 2 at its old journal location; the current
+    # location only ever holds JOURNAL_VERSION.
+    path = root / layout.journal
+    safe_path(path)
+    if not path.exists():
+        return []
+    journal = read_json(path)
     files = journal.get('files')
     version = journal.get('version')
-    if (type(version) is not int or version not in (1, 2) or not isinstance(files, dict)
+    accepted = (1, 2) if layout == LEGACY else (JOURNAL_VERSION,)
+    if (type(version) is not int or version not in accepted or not isinstance(files, dict)
             or not files or type(journal.get('untrack')) is not bool):
-        raise ConfigError('Invalid recovery journal; inspect .planning/.gsd-cli-journal.json')
+        raise ConfigError(f'Invalid recovery journal; inspect {layout.journal}')
     entries = {}
     for name, entry in files.items():
-        if name not in TARGETS and not (version == 2 and is_agent_path(name)):
+        allowed = is_v3_target(name) if layout == CURRENT else name in targets(layout)
+        if not allowed and not (version >= 2 and is_agent_path(name)):
             raise ConfigError(f'Invalid recovery path: {name}')
         entries[name] = journal_images(name, entry, version)
-    apply_transaction(root, entries, version, journal['untrack'], resuming=True)
+    moved = journal_moves(entries) if layout == CURRENT else []
+    apply_transaction(root, entries, version, journal['untrack'], resuming=True, layout=layout)
+    return moved
+
+
+def recover_all(root: Path) -> list[tuple[str, str]]:
+    """Replay a journal left by gsd-cli 3.x, then one at the current location.
+
+    Returns the 3.x (old, new) pairs an interrupted migration's journal moved."""
+    present = [(root / layout.journal).exists() or (root / layout.journal).is_symlink()
+               for layout in (LEGACY, CURRENT)]
+    if all(present):
+        raise ConfigError(f'Two recovery journals: {LEGACY.journal} and {CURRENT.journal}; '
+                          'inspect both before init')
+    recover(root, LEGACY)
+    return recover(root, CURRENT)
 
 
 def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
-                      resuming: bool, check_inputs=None) -> None:
+                      resuming: bool, check_inputs=None, layout: Layout = CURRENT) -> None:
+    journal_path = root / layout.journal
     agents = {name for name in entries if is_agent_path(name)}
     index = None
     if agents:
@@ -422,8 +576,8 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
             raise ConfigError(str(exc)) from exc
 
     try:
-        if version == 2:
-            validate_agent_recovery(root, entries, resuming=resuming)
+        if version >= 2:
+            validate_agent_recovery(root, entries, resuming=resuming, layout=layout)
     except AgentError as exc:
         raise ConfigError(str(exc)) from exc
     # Check every target before the first write, including partially replayed
@@ -448,9 +602,9 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
         journal = serialize({'version': version, 'files': files, 'untrack': untrack})
         if check_inputs:
             check_inputs()
-        if (root / JOURNAL).exists():
+        if journal_path.exists():
             raise ConfigError('Pending configuration journal; recover before starting a transaction')
-        atomic_write(root / JOURNAL, journal, before=None)
+        atomic_write(journal_path, journal, before=None)
     for name, before, after in pending:
         if is_agent_path(name):
             check_agent_path(root / name)
@@ -458,6 +612,16 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
                 if not directory.exists():
                     directory.mkdir()
                     fsync_directory(directory.parent)
+        elif name == WORKING and not (root / '.planning').exists():
+            # A fresh checkout need not track anything under .planning/ any more.
+            safe_path(root / '.planning')
+            (root / '.planning').mkdir()
+            fsync_directory(root)
+        elif name.startswith(CURRENT.docs + '/') and not (root / CURRENT.docs).exists():
+            # Migrated pages: .gsd-cli/ itself exists under the lock.
+            safe_path(root / CURRENT.docs)
+            (root / CURRENT.docs).mkdir()
+            fsync_directory((root / CURRENT.docs).parent)
         atomic_write(root / name, after, before=before, check=check_agent_target if name in agents else None)
     if untrack and git_tracked(root):
         check_staged(root)
@@ -471,11 +635,13 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
         parents = {(root / name).parent for name in entries}
         if agents:
             parents.update((root, root / '.claude'))
+        if any(name.startswith(CURRENT.docs + '/') for name in entries):
+            parents.add(root / '.gsd-cli')
         for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
             if parent.is_dir():
                 fsync_directory(parent)
-    (root / JOURNAL).unlink()
-    fsync_directory(root / '.planning')
+    journal_path.unlink()
+    fsync_directory(journal_path.parent)
 
 
 def transaction(root: Path, contents: dict, untrack=False, *, check_inputs=None) -> None:
@@ -486,7 +652,7 @@ def transaction(root: Path, contents: dict, untrack=False, *, check_inputs=None)
             if isinstance(content, tuple):
                 entries[name] = content
                 continue
-        elif name not in TARGETS or content is None:
+        elif not is_v3_target(name) or (content is None and not is_legacy_deletion(name)):
             raise ConfigError(f'Invalid transaction path or deletion: {name}')
         after = content.encode('utf-8', errors='surrogateescape') if isinstance(content, str) else content
         before = read_bytes(root / name)
@@ -499,7 +665,7 @@ def transaction(root: Path, contents: dict, untrack=False, *, check_inputs=None)
     if not entries:
         # An index-only recovery still records the shared default precondition.
         entries[DEFAULT] = (read_bytes(root / DEFAULT),) * 2
-    apply_transaction(root, entries, 2, untrack, resuming=False, check_inputs=check_inputs)
+    apply_transaction(root, entries, JOURNAL_VERSION, untrack, resuming=False, check_inputs=check_inputs)
 
 
 def prepare(default: dict, working: dict | None, state: dict | None,
@@ -812,21 +978,57 @@ def validate_agent_ignores(root: Path, repository: AgentGit | None, candidate: b
 
 
 
+CONFIG_BLOCK_HEADER = '# gsd-cli project configuration'
+LEGACY_RULES = ('!/gsd-cli.config.json', '!/.planning/config.default.json',
+                '/.planning/.gsd-cli-*', '/.planning/.gsd-cli.lock', '/.gsd-cli-tmp-*')
+
+
+def strip_legacy_rules(text: str) -> str:
+    """Remove 3.x rules from gsd-cli configuration blocks; an emptied block goes with its leading blank line."""
+    lines = text.splitlines(keepends=True)
+    result: list[str] = []
+    index = 0
+    while index < len(lines):
+        if lines[index].strip() != CONFIG_BLOCK_HEADER:
+            result.append(lines[index])
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines) and lines[end].strip() and not lines[end].lstrip().startswith('#'):
+            end += 1
+        kept = [line for line in lines[index + 1:end] if line.strip() not in LEGACY_RULES]
+        if kept:
+            result.append(lines[index])
+            result.extend(kept)
+        elif result and not result[-1].strip():
+            result.pop()
+        index = end
+    return ''.join(result)
+
+
 def ignore_text(root: Path) -> str:
-    original = read_text(root / '.gitignore') or ''
+    original = strip_legacy_rules(read_text(root / '.gitignore') or '')
+    lines = original.splitlines()
     additions = []
-    reopen = ignored(root, '.planning')
-    if reopen:
-        # These must follow earlier rules, even when their text already exists.
-        additions += ['!/.planning/', '/.planning/*']
+    # Reopen rules must follow earlier rules, even when their text already exists.
+    if ignored(root, '.gsd-cli'):
+        additions.append('!/.gsd-cli/')
+    # Generated pages are tracked too: a broad rule such as `*` would hide them.
+    if ignored(root, '.gsd-cli/docs'):
+        additions.append('!/.gsd-cli/docs/')
+    if ignored(root, '.gsd-cli/docs/README.md'):
+        additions.append('!/.gsd-cli/docs/*.md')
     for name in ('.gitignore', POLICY, DEFAULT):
         rule = '!/' + name
-        if rule not in original.splitlines() or ignored(root, name) or (reopen and name == DEFAULT):
+        if rule not in lines or ignored(root, name):
             additions.append(rule)
-    for rule in ('/.planning/config.json', '/.planning/.gsd-cli-*', '/.planning/.gsd-cli.lock', '/.gsd-cli-tmp-*'):
-        if rule not in original.splitlines():
+    for rule in ('/.gsd-cli/local/', '.gsd-cli-tmp-*', '/.planning/config.json'):
+        if rule not in lines:
             additions.append(rule)
     return original + ('\n' if original and not original.endswith('\n') else '') + ('\n# gsd-cli project configuration\n' + '\n'.join(additions) + '\n' if additions else '')
+
+
+NESTED_IGNORES = ('.planning/.gitignore', '.gsd-cli/.gitignore', '.gsd-cli/docs/.gitignore')
 
 
 def validate_ignores(root: Path, candidate: str) -> None:
@@ -837,42 +1039,76 @@ def validate_ignores(root: Path, candidate: str) -> None:
     if prefix and ignored(Path(repository.stdout.strip()), prefix):
         raise ConfigError('An ignored project ancestor hides launcher configuration; unignore the project in ancestor Git rules before init')
     # Evaluate the proposed rules without writing the project or touching its
-    # index. A nested ignore file may be hidden by the CURRENT parent exclusion,
-    # then become authoritative after we reopen .planning. Mirror both files.
-    nested = read_text(root / '.planning/.gitignore')
+    # index. Nested ignore files may be hidden by the CURRENT parent exclusion,
+    # then become authoritative once the directory is reopened. Mirror them.
     with tempfile.TemporaryDirectory(prefix='gsd-ignore-check-') as directory:
         probe = Path(directory)
         result = git(probe, 'init', '-q', '--template=')
         if result.returncode:
-            raise ConfigError('Cannot validate migration ignore rules: ' + result.stderr.strip())
+            raise ConfigError('Cannot validate ignore rules: ' + result.stderr.strip())
         (probe / '.planning').mkdir()
+        (probe / '.gsd-cli/local').mkdir(parents=True)
+        (probe / '.gsd-cli/docs').mkdir()
         (probe / '.gitignore').write_bytes(candidate.encode('utf-8', errors='surrogateescape'))
-        if nested is not None:
-            (probe / '.planning/.gitignore').write_bytes(nested.encode('utf-8', errors='surrogateescape'))
-        hidden = [name for name in (POLICY, DEFAULT, '.gitignore') if ignored(probe, name)]
-        exposed = [name for name in (WORKING, STATE, JOURNAL, LOCK, '.planning/.gsd-cli-tmp-probe') if not ignored(probe, name)]
+        for name in NESTED_IGNORES:
+            nested = read_text(root / name)
+            if nested is not None:
+                (probe / name).write_bytes(nested.encode('utf-8', errors='surrogateescape'))
+        hidden = [name for name in (POLICY, DEFAULT, '.gsd-cli/docs/README.md', '.gitignore') if ignored(probe, name)]
+        exposed = [name for name in (WORKING, STATE, JOURNAL, LOCK, '.gsd-cli-tmp-probe', '.planning/.gsd-cli-tmp-probe',
+                                     '.gsd-cli/.gsd-cli-tmp-probe', '.gsd-cli/docs/.gsd-cli-tmp-probe')
+                   if not ignored(probe, name)]
         if hidden or exposed:
-            raise ConfigError('Nested .planning/.gitignore conflicts with migration: '
+            raise ConfigError('Nested ignore rules conflict with the gsd-cli layout: '
                               f'hidden tracked files {hidden}; exposed local files {exposed}. '
-                              'Allow config.default.json and ignore local config/sync/recovery files before init')
+                              'Allow .gsd-cli/ inputs and ignore .gsd-cli/local/ before init')
 
 
-def initialize(root: Path) -> None:
+def migration_entries(root: Path) -> tuple[dict[str, bytes | None], list[tuple[str, str]]]:
+    """Transaction contents moving the 3.x layout, and the sorted (old, new) pairs moved.
+
+    Old paths are deleted. A page's new path receives its old bytes; init
+    rewrites policy, defaults and state itself. Checks every pair first.
+    """
+    contents, moved = {}, []
+    for old, new in sorted(legacy_files(root).items()):
+        content = read_bytes(root / old)
+        existing = read_bytes(root / new)
+        if existing is not None and existing != content:
+            raise ConfigError(f'{old} and {new} both exist and differ; keep one and rerun init')
+        contents[old] = None
+        if existing is None:
+            moved.append((old, new))
+            if is_page_path(new):
+                contents[new] = content
+    return contents, moved
+
+
+def initialize(root: Path) -> list[tuple[str, str]]:
+    """Seed or migrate the project; returns the 3.x (old, new) paths moved, including those of a resumed migration."""
     if not (root / '.planning').is_dir():
         raise ConfigError('Initialize GSD first: .planning directory is missing')
-    with locked(root):
-        recover(root)
+    with locked(root, legacy=True):
+        resumed = recover_all(root)
+        migration, moved = migration_entries(root)
+        moved = sorted({*resumed, *moved})
+
+        def source(new: str, old: str) -> Path:
+            return root / (new if (root / new).exists() else old)
+
         if git_tracked(root):
             check_staged(root)
         working = read_json(root / WORKING) if (root / WORKING).exists() else {}
-        policy = read_json(root / POLICY) if (root / POLICY).exists() else load_default()
+        policy_path = source(POLICY, LEGACY.policy)
+        policy = read_json(policy_path) if policy_path.exists() else load_default()
         validate(policy)
-        existing_state = load_state(root)
+        existing_state = load_state(root) if (root / STATE).exists() else load_state(root, LEGACY)
         paths = ({tuple(path) for path in existing_state['managed']} if existing_state is not None
                  else initial_paths(root, policy))
         provisional = []
-        if (root / DEFAULT).exists():
-            default = read_json(root / DEFAULT)
+        default_path = source(DEFAULT, LEGACY.default)
+        if default_path.exists():
+            default = read_json(default_path)
             reject_owned(default, paths | set(TRANSIENT))
             if existing_state is None and working and not json_equal(project(working, paths | set(TRANSIENT)), default):
                 raise ConfigError('Existing config.default.json differs; reconcile before init')
@@ -889,5 +1125,11 @@ def initialize(root: Path) -> None:
             state['provisional'] = provisional
         ignores = ignore_text(root)
         validate_ignores(root, ignores)
-        contents = {POLICY: serialize(policy), DEFAULT: serialize(default), STATE: serialize(state), '.gitignore': ignores}
+        # Apply order is insertion order: every new-path write precedes the 3.x
+        # deletions, so the project stays legacy until the last new file exists.
+        contents = {**{name: data for name, data in migration.items() if data is not None},
+                    POLICY: serialize(policy), DEFAULT: serialize(default),
+                    STATE: serialize(state), '.gitignore': ignores,
+                    **{name: None for name, data in migration.items() if data is None}}
         transaction(root, contents, untrack=git_tracked(root))
+    return moved

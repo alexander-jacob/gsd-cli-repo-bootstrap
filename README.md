@@ -16,7 +16,9 @@ gsd-cli check
 
 The unqualified `gsd-cli check` checks both installed GSD bundles. If you use just one runtime, run `gsd-cli check codex` or `gsd-cli check claude`; only that runtime’s GSD installation must pass for its launch.
 
-An existing `.planning/` directory is enough to initialize. Review the generated `gsd-cli.config.json`, `.planning/config.default.json` and `.gitignore`. If Git tracked `.planning/config.json`, init stages its removal from the index and preserves the working file. For an existing version-one policy, follow the [manual conversion walkthrough](MIGRATION.md#convert-a-version-one-project-policy).
+An existing `.planning/` directory is enough to initialize. Review the generated `.gsd-cli/policy.json`, `.gsd-cli/config.default.json` and `.gitignore`. If Git tracked `.planning/config.json`, init stages its removal from the index and preserves the working file. For an existing version-one policy, follow the [manual conversion walkthrough](MIGRATION.md#convert-a-version-one-project-policy).
+
+Upgrading a 3.x project? `gsd-cli init` moves its files into `.gsd-cli/`; see [Moving from 3.x](docs/configuration.md#moving-from-3x).
 
 To discover the available names, enter either runtime alone. These commands print the choices and exit 1. The starter lists `high, low, medium` for each runtime.
 
@@ -71,7 +73,7 @@ python -m pytest -n auto tests
 `gsd-cli tui [--phase PHASE]` follows cross-AI reviewers live during `/gsd-review` and reopens past runs of a phase. It is read-only and needs the `tui` extra: `pipx install '.[tui]'` from the checkout, or from a release wheel (gsd-cli is not on PyPI) `pipx install 'gsd-workflow-cli[tui] @ https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/download/vX.Y.Z/gsd_workflow_cli-X.Y.Z-py3-none-any.whl'`.
 In the reader, `l` switches a finished reviewer's tab between its report and its session log (Claude Code keeps logs for 30 days; OpenCode 1.x and 2.x sessions are read from its database; Codex reviews have none).
 
-`gsd-cli docs` writes linked Markdown pages for every blueprint into `.gsd-cli/`: an index comparing the blueprints and one page per blueprint with a Mermaid diagram of the GSD workflow. Commit them; `gsd-cli docs --check` fails when they no longer match the policy, the tracked defaults or the installed GSD, so CI can keep them current. [Blueprint pages](docs/blueprint-docs.md)
+`gsd-cli docs` writes linked Markdown pages for every blueprint into `.gsd-cli/docs/`: an index comparing the blueprints and one page per blueprint with a Mermaid diagram of the GSD workflow. Commit them; `gsd-cli docs --check` fails when they no longer match the policy, the tracked defaults or the installed GSD, so CI can keep them current. [Blueprint pages](docs/blueprint-docs.md)
 
 The [machine-readable output guide](docs/json-output.md) describes version-two envelopes. Private launch records live in `$XDG_STATE_HOME/gsd-cli/launches.jsonl` (normally `~/.local/state/gsd-cli/launches.jsonl`). The [performance/cost audit](docs/nodes/2026-11-10-gsd-performance-cost-audit.md) records the rationale behind earlier routing choices.
 

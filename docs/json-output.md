@@ -157,7 +157,7 @@ error (exit 2). The check writes nothing.
 Payload: `project`, `files`, `gsd_versions`, `recorded_gsd_versions` and
 `reason`.
 
-- `files` lists every generated path under `.gsd-cli/` in path order, each with
+- `files` lists every generated path under `.gsd-cli/docs/` in path order, each with
   `path` and `action`: `create`, `update`, `remove` or `unchanged`. `remove` is
   a marked page whose blueprint is no longer in the policy.
 - `gsd_versions` maps each runtime to the installed GSD version the pages would
@@ -197,8 +197,8 @@ For example, `gsd-cli init --json` emits this usage error. An invocation with no
 | `error.kind` | Meaning |
 |---|---|
 | `usage` | Bad arguments or options, including `sessions` errors such as `--pick 9` for a missing session (exit 1) and Click usage errors (exit 2). |
-| `config` | Project discovery, a missing `gsd-cli.config.json`, working-config conflicts, pending recovery or a held lock. Also a value from the working config or a session log that the output schema cannot represent (exit 1). |
-| `policy` | `gsd-cli.config.json` is invalid; the message starts with the offending path. |
+| `config` | Project discovery, a missing `.gsd-cli/policy.json`, working-config conflicts, pending recovery or a held lock. Also a value from the working config or a session log that the output schema cannot represent (exit 1). |
+| `policy` | `.gsd-cli/policy.json` is invalid; the message starts with the offending path. |
 | `version` | A GSD version or `gsd.min_version` value could not be parsed. |
 | `os` | A file or process error. |
 | `requirements` | A `check` failed, or `docs --check` found `drift` or `gsd_version_mismatch`. `data` still lists every result. |
@@ -216,7 +216,7 @@ gsd-cli schema status   # print one JSON Schema, not enveloped
 
 It works outside a project. Names: `status`, `check`, `policy`, `preview`,
 `sessions`, `docs`, `error` (the envelope whose `command` is `null`) and `policy-file`
-(`gsd-cli.config.json` itself). An unknown name is a usage error. Schemas are
+(`.gsd-cli/policy.json` itself). An unknown name is a usage error. Schemas are
 generated from the same Pydantic models that produce the output, so they cannot
 drift from it.
 
@@ -226,10 +226,10 @@ Save the schema and map it to the policy file in your editor's JSON Schema
 settings:
 
 ```sh
-gsd-cli schema policy-file > gsd-cli.config.schema.json
+gsd-cli schema policy-file > gsd-cli.policy.schema.json
 ```
 
-Map that file to `gsd-cli.config.json`. The policy file itself must not contain
+Map that file to `.gsd-cli/policy.json`. The policy file itself must not contain
 `$schema`: policy validation rejects unknown top-level keys. The schema covers
 structure and allowed values; `gsd-cli policy` stays the validator and also
 checks cross-references such as reviewer names in each runtime roster.

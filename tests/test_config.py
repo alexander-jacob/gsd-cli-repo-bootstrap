@@ -1,16 +1,18 @@
 """Synchronization and migration exercise real temporary files and Git indexes."""
+import base64
 import copy
 import fcntl
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from gsd_cli import config
+from gsd_cli import config, docs
 from gsd_cli.policy import PolicyError, load_default
 from resolver_fixtures import AGENT_PHASES
 
@@ -49,7 +51,7 @@ class DiscoverTests(unittest.TestCase):
 
     def test_bare_planning_found_only_when_allowed(self):
         (self.root / '.planning/codebase').mkdir(parents=True)
-        with self.assertRaisesRegex(config.ConfigError, 'expected .planning/config.json'):
+        with self.assertRaisesRegex(config.ConfigError, 'expected .planning/config.json, .gsd-cli/policy.json or .gsd-cli/config.default.json'):
             config.discover(self.root)
         self.assertEqual(config.discover(self.root, allow_bare=True), self.root.resolve())
 
@@ -110,9 +112,9 @@ class ConfigTests(unittest.TestCase):
                 f'---\r\nname: {name}\r\n---\r\n'.encode() + b'binary body \xff\r\n')
         (self.root / '.planning').mkdir()
         self.working = self.root / '.planning/config.json'
-        self.default = self.root / '.planning/config.default.json'
-        self.state = self.root / '.planning/.gsd-cli-sync.json'
-        self.policy_file = self.root / 'gsd-cli.config.json'
+        self.default = self.root / '.gsd-cli/config.default.json'
+        self.state = self.root / '.gsd-cli/local/sync.json'
+        self.policy_file = self.root / '.gsd-cli/policy.json'
         self.put(self.working, {'custom': {'keep': True}, 'workflow': {'_auto_chain_active': True}})
 
     def put(self, path, data):
@@ -445,7 +447,7 @@ class ConfigTests(unittest.TestCase):
             config.recover(self.root)
         for directory in (self.root, self.root / '.planning', self.root / '.claude', self.root / '.claude/agents'):
             self.assertIn((directory, True), synced)
-        self.assertIn((self.root / '.planning', False), synced)
+        self.assertIn((self.root / '.gsd-cli/local', False), synced)
 
     def test_claude_preview_double_preparation_and_codex_preservation(self):
         self.git('init', '-q')
@@ -636,12 +638,14 @@ class ConfigTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('add', config.WORKING)
         self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
-        self.default.write_bytes(b'{}\r\n')
-        journal = self.root / config.JOURNAL
+        # Version 1 journals were written only by 3.x, at its old locations.
+        default = self.root / config.LEGACY.default
+        default.write_bytes(b'{}\r\n')
+        journal = self.root / config.LEGACY.journal
         self.put(journal, {'version': 1, 'untrack': True, 'files': {
-            config.DEFAULT: {'before': '{}\n', 'after': '{"new": true}\n'}}})
-        config.recover(self.root)
-        self.assertEqual(self.get(self.default), {'new': True})
+            config.LEGACY.default: {'before': '{}\n', 'after': '{"new": true}\n'}}})
+        config.recover_all(self.root)
+        self.assertEqual(self.get(default), {'new': True})
         self.assertFalse(journal.exists())
         self.assertTrue(self.working.exists())
         self.assertEqual(self.git('ls-files', config.WORKING), '')
@@ -660,10 +664,10 @@ class ConfigTests(unittest.TestCase):
         with mock.patch.object(config, 'atomic_write', side_effect=fail_working):
             with self.assertRaises(OSError):
                 self.sync('codex', 'high')
-        self.assertTrue((self.root / '.planning/.gsd-cli-journal.json').exists())
+        self.assertTrue((self.root / '.gsd-cli/local/journal.json').exists())
         self.sync('codex', 'high')
         self.assertEqual(self.get(self.default)['new'], 42)
-        self.assertFalse((self.root / '.planning/.gsd-cli-journal.json').exists())
+        self.assertFalse((self.root / '.gsd-cli/local/journal.json').exists())
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
 
     def test_recovery_refuses_external_edits(self):
@@ -706,7 +710,7 @@ class ConfigTests(unittest.TestCase):
         self.init()
         self.assertEqual(self.git('ls-files', '.planning/config.json'), '')
         self.assertTrue(self.working.exists())
-        for name in ('gsd-cli.config.json', '.planning/config.default.json'):
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/config.default.json'):
             self.assertEqual(subprocess.run(['git','check-ignore',name],cwd=self.root,capture_output=True).returncode,1)
         self.assertEqual(self.git('check-ignore', '.planning/config.json').strip(), '.planning/config.json')
         self.assertEqual(self.git('check-ignore', '.planning/STATE.md').strip(), '.planning/STATE.md')
@@ -786,7 +790,7 @@ class ConfigTests(unittest.TestCase):
         script = """
 import sys
 from pathlib import Path
-from gsd_cli import config
+from gsd_cli import config, docs
 from gsd_cli.resolver import load_catalog
 root = Path(sys.argv[1])
 config.initialize(root)
@@ -830,34 +834,35 @@ except config.ConfigError as exc:
         self.git('init', '-q')
         (self.root / '.planning/.gitignore').write_text('*\n!config.default.json\n')
         self.init()
-        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.planning/config.default.json'], cwd=self.root).returncode, 1)
+        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gsd-cli/config.default.json'], cwd=self.root).returncode, 1)
 
     def test_ignore_exception_is_appended_after_overriding_rule(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('!/.planning/config.default.json\n/.planning/*\n')
+        (self.root / '.gitignore').write_text('!/.gsd-cli/config.default.json\n/.planning/*\n')
         self.init()
-        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.planning/config.default.json'], cwd=self.root).returncode, 1)
+        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gsd-cli/config.default.json'], cwd=self.root).returncode, 1)
         before = (self.root / '.gitignore').read_bytes()
         config.initialize(self.root)
         self.assertEqual((self.root / '.gitignore').read_bytes(), before)
 
     def test_ignored_policy_exception_is_appended_after_overriding_rule(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('!/gsd-cli.config.json\n*.json\n')
+        (self.root / '.gitignore').write_text('!/.gsd-cli/policy.json\n*.json\n')
         self.init()
-        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', 'gsd-cli.config.json'], cwd=self.root).returncode, 1)
+        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gsd-cli/policy.json'], cwd=self.root).returncode, 1)
 
     def test_subproject_nested_ignore_conflict_before_writes(self):
         self.git('init', '-q')
         subproject = self.root / 'app'
         (subproject / '.planning').mkdir(parents=True)
+        (subproject / '.gsd-cli').mkdir()
         self.put(subproject / '.planning/config.json', {})
-        (subproject / '.planning/.gitignore').write_text('*\n')
+        (subproject / '.gsd-cli/.gitignore').write_text('policy.json\n')
         with self.assertRaisesRegex(config.ConfigError, 'Nested'):
             config.initialize(subproject)
-        self.assertFalse((subproject / 'gsd-cli.config.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/policy.json').exists())
         self.assertFalse((subproject / '.gitignore').exists())
-        self.assertFalse((subproject / '.planning/config.default.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/config.default.json').exists())
 
     def test_ignored_project_ancestor_refuses_init_before_writes(self):
         self.git('init', '-q')
@@ -867,14 +872,15 @@ except config.ConfigError as exc:
         self.put(subproject / '.planning/config.json', {})
         with self.assertRaisesRegex(config.ConfigError, 'ancestor'):
             config.initialize(subproject)
-        self.assertFalse((subproject / 'gsd-cli.config.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/policy.json').exists())
         self.assertFalse((subproject / '.gitignore').exists())
-        self.assertFalse((subproject / '.planning/config.default.json').exists())
+        self.assertFalse((subproject / '.gsd-cli/config.default.json').exists())
 
     def test_hidden_nested_ignore_is_checked_after_planned_reopen(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('.planning/\n')
-        (self.root / '.planning/.gitignore').write_text('*\n')
+        (self.root / '.gitignore').write_text('.gsd-cli/\n')
+        (self.root / '.gsd-cli').mkdir()
+        (self.root / '.gsd-cli/.gitignore').write_text('policy.json\n')
         with self.assertRaisesRegex(config.ConfigError, 'Nested'):
             self.init()
         self.assertFalse(self.policy_file.exists())
@@ -882,7 +888,7 @@ except config.ConfigError as exc:
 
     def test_nested_rule_cannot_expose_private_sync_files(self):
         self.git('init', '-q')
-        (self.root / '.planning/.gitignore').write_text('!.gsd-cli-sync.json\n')
+        (self.root / '.planning/.gitignore').write_text('!config.json\n')
         with self.assertRaisesRegex(config.ConfigError, 'Nested'):
             self.init()
         self.assertFalse(self.policy_file.exists())
@@ -891,6 +897,9 @@ except config.ConfigError as exc:
         self.git('init', '-q')
         (self.root / '.gitignore').write_text('*\n')
         self.init()
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/docs/README.md'):
+            self.assertFalse(config.ignored(self.root, name), name)
+        self.assertTrue(config.ignored(self.root, '.gsd-cli/local/sync.json'))
         self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gitignore'], cwd=self.root).returncode, 1)
 
 
@@ -905,3 +914,656 @@ class ReadJsonTests(unittest.TestCase):
                         config.read_json(path)
             path.write_text('{"a": 1.5e308, "b": -0.0}')
             self.assertEqual(config.read_json(path), {'a': 1.5e308, 'b': -0.0})
+
+
+class LayoutTests(ConfigTests):
+    """New projects keep every gsd-cli file under .gsd-cli/."""
+
+    def setUp(self):
+        super().setUp()
+        self.git('init', '-q')
+
+    def fresh_project(self):
+        """Replace the fixture project with an empty one, for subtests."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / '.planning').mkdir()
+        self.git('init', '-q')
+        return self.root
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.root), *args], text=True, capture_output=True, check=True).stdout
+
+    def test_fresh_init_writes_only_new_layout(self):
+        self.init()
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/config.default.json', '.gsd-cli/local/sync.json'):
+            self.assertTrue((self.root / name).is_file(), name)
+        for name in ('gsd-cli.config.json', '.planning/config.default.json',
+                     '.planning/.gsd-cli-sync.json', '.planning/.gsd-cli.lock'):
+            self.assertFalse((self.root / name).exists(), name)
+
+    def test_fresh_init_ignore_rules(self):
+        self.init()
+        ignored = lambda name: config.ignored(self.root, name)
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/config.default.json', '.gsd-cli/docs/README.md', '.gitignore'):
+            self.assertFalse(ignored(name), name)
+        for name in ('.planning/config.json', '.gsd-cli/local/sync.json', '.gsd-cli/local/journal.json',
+                     '.gsd-cli/local/gsd-cli.lock', '.gsd-cli-tmp-x', '.planning/.gsd-cli-tmp-x',
+                     '.gsd-cli/.gsd-cli-tmp-x', '.gsd-cli/docs/.gsd-cli-tmp-x'):
+            self.assertTrue(ignored(name), name)
+        self.assertNotIn('!/.planning/', (self.root / '.gitignore').read_text().splitlines())
+
+    def test_wholesale_ignored_home_is_reopened_except_local(self):
+        (self.root / '.gitignore').write_text('.gsd-cli/\n')
+        self.init()
+        self.assertFalse(config.ignored(self.root, '.gsd-cli/policy.json'))
+        self.assertTrue(config.ignored(self.root, '.gsd-cli/local/sync.json'))
+
+    def test_nested_ignore_conflict_refuses_before_writes(self):
+        for nested, content in (('.planning/.gitignore', '!config.json\n'),
+                                ('.gsd-cli/.gitignore', 'policy.json\n')):
+            with self.subTest(nested=nested):
+                self.fresh_project()
+                (self.root / nested).parent.mkdir(exist_ok=True)
+                (self.root / nested).write_text(content)
+                with self.assertRaisesRegex(config.ConfigError, 'Nested ignore rules conflict'):
+                    config.initialize(self.root)
+                self.assertFalse((self.root / '.gsd-cli/policy.json').exists())
+
+    def test_symlinked_home_directories_are_refused_before_writes(self):
+        for name in ('.gsd-cli', '.gsd-cli/local', '.gsd-cli/docs'):
+            with self.subTest(name=name):
+                self.fresh_project()
+                target = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, target, True)
+                if name != '.gsd-cli':
+                    (self.root / '.gsd-cli').mkdir()
+                (self.root / name).symlink_to(target)
+                if name == '.gsd-cli/docs':
+                    continue  # tests/test_docs.py exercises docs.generate
+                with self.assertRaisesRegex(config.ConfigError, 'Refusing symlink'):
+                    config.initialize(self.root)
+                self.assertFalse((self.root / '.gsd-cli/policy.json').exists())
+                self.assertEqual(list(target.iterdir()), [])
+
+    def test_reopened_home_is_reopened_again_after_overriding_rule(self):
+        (self.root / '.gitignore').write_text('!/.gsd-cli/\n.gsd-cli/\n')
+        self.init()
+        self.assertFalse(config.ignored(self.root, '.gsd-cli/policy.json'))
+        self.assertTrue(config.ignored(self.root, '.gsd-cli/local/sync.json'))
+
+    def test_sync_recreates_missing_planning_directory(self):
+        self.init()
+        self.working.unlink()
+        self.working.parent.rmdir()
+        self.sync()
+        self.assertTrue(self.working.is_file())
+
+    def test_interrupted_write_after_planning_creation_resumes(self):
+        self.init()
+        self.working.unlink()
+        self.working.parent.rmdir()
+        write = config.atomic_write
+        def fail_working(path, content, **kwargs):
+            if path == self.working:
+                raise OSError('interrupted after .planning creation')
+            return write(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=fail_working), self.assertRaises(OSError):
+            self.sync()
+        self.assertTrue(self.working.parent.is_dir())
+        self.assertTrue((self.root / config.JOURNAL).exists())
+        config.recover(self.root)
+        self.assertTrue(self.working.is_file())
+        self.assertFalse((self.root / config.JOURNAL).exists())
+
+    def test_preview_lock_creates_nothing(self):
+        with config.preview_lock(self.root):
+            pass
+        self.assertFalse((self.root / '.gsd-cli').exists())
+
+
+class LegacyDetectionTests(ConfigTests):
+    OLD = ('gsd-cli.config.json', '.planning/config.default.json', '.planning/.gsd-cli-sync.json',
+           '.planning/.gsd-cli-journal.json', '.gsd-cli/README.md')
+
+    def write_old(self, name):
+        from gsd_cli import docs_render
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name.endswith('.md'):
+            path.write_text(docs_render.marker({'claude': '1.25.0'}) + '\n# page\n')
+        else:
+            path.write_text('{}\n')
+
+    def make_legacy(self):
+        for name in self.OLD:
+            self.write_old(name)
+
+    def test_each_old_file_alone_marks_project_legacy(self):
+        for name in self.OLD:
+            with self.subTest(name=name):
+                self.write_old(name)
+                self.assertTrue(config.is_legacy(self.root))
+                (self.root / name).unlink()
+                self.assertFalse(config.is_legacy(self.root))
+
+    def test_old_lock_alone_is_not_legacy(self):
+        (self.root / '.planning/.gsd-cli.lock').touch()
+        self.assertFalse(config.is_legacy(self.root))
+
+    def test_unmarked_top_level_markdown_is_not_legacy(self):
+        (self.root / '.gsd-cli').mkdir()
+        (self.root / '.gsd-cli/NOTES.md').write_text('mine\n')
+        self.assertFalse(config.is_legacy(self.root))
+
+    def test_files_map_old_to_new(self):
+        self.make_legacy()
+        self.assertEqual(config.legacy_files(self.root), {
+            'gsd-cli.config.json': '.gsd-cli/policy.json',
+            '.planning/config.default.json': '.gsd-cli/config.default.json',
+            '.planning/.gsd-cli-sync.json': '.gsd-cli/local/sync.json',
+            '.gsd-cli/README.md': '.gsd-cli/docs/README.md'})
+
+    def test_require_current_layout_raises(self):
+        self.write_old('gsd-cli.config.json')
+        with self.assertRaisesRegex(config.ConfigError, "run 'gsd-cli init'"):
+            config.require_current_layout(self.root)
+
+    def test_discover_finds_legacy_project_from_subdirectory(self):
+        self.working.unlink()
+        self.write_old('gsd-cli.config.json')
+        sub = self.root / 'src/pkg'
+        sub.mkdir(parents=True)
+        self.assertEqual(config.discover(sub), self.root.resolve())
+
+
+class LegacyRecoveryTests(ConfigTests):
+    """A journal left by gsd-cli 3.x is replayed at its old paths before init."""
+
+    MOVES = {config.POLICY: config.LEGACY.policy, config.DEFAULT: config.LEGACY.default,
+             config.STATE: config.LEGACY.state}
+
+    def interrupt_sync(self):
+        self.init()
+        self.sync()
+        w = self.get(self.working)
+        w['new'] = 42
+        self.put(self.working, w)
+        original = config.atomic_write
+        applied = []
+        def interrupt(path, content, **kwargs):
+            if path != self.root / config.JOURNAL:
+                if applied:
+                    raise OSError('interrupt after first target')
+                applied.append(path)
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=interrupt), self.assertRaises(OSError):
+            self.sync('codex', 'high')
+        self.assertEqual(len(applied), 1)
+
+    def to_legacy(self, version=2):
+        """Rewrite the interrupted transaction as 3.x left it: old paths, old journal."""
+        journal = self.get(self.root / config.JOURNAL)
+        files = {}
+        for name, entry in journal['files'].items():
+            if version == 1:
+                entry = {key: None if image is None else base64.b64decode(image).decode()
+                         for key, image in entry.items()}
+            files[self.MOVES.get(name, name)] = entry
+        for new, old in self.MOVES.items():
+            if (self.root / new).exists():
+                os.replace(self.root / new, self.root / old)
+        shutil.rmtree(self.root / '.gsd-cli')
+        legacy = self.root / config.LEGACY.journal
+        self.put(legacy, {'version': version, 'files': files, 'untrack': journal['untrack']})
+        return files
+
+    def assert_replayed(self, files, version=2):
+        for name, entry in files.items():
+            after = entry['after']
+            expected = None if after is None else after.encode() if version == 1 else base64.b64decode(after)
+            self.assertEqual(config.read_bytes(self.root / name), expected, name)
+        self.assertFalse((self.root / config.LEGACY.journal).exists())
+        self.assertFalse((self.root / '.gsd-cli').exists())
+
+    def test_legacy_v2_journal_is_replayed_with_legacy_paths_then_removed(self):
+        self.interrupt_sync()
+        files = self.to_legacy()
+        self.assertTrue(set(files) & {config.LEGACY.default, config.LEGACY.state})
+        config.recover_all(self.root)
+        self.assert_replayed(files)
+        self.assertEqual(self.get(self.root / config.LEGACY.default)['new'], 42)
+
+    def test_legacy_v1_journal_is_replayed_with_legacy_paths_then_removed(self):
+        self.interrupt_sync()
+        files = self.to_legacy(version=1)
+        config.recover_all(self.root)
+        self.assert_replayed(files, version=1)
+
+    def test_legacy_agent_journal_recovers_owned_agents(self):
+        self.interrupt_agent_removal()
+        files = self.to_legacy()
+        self.assertIn(self.retired, files)
+        config.recover_all(self.root)
+        self.assert_replayed(files)
+        self.assertFalse((self.root / self.retired).exists())
+        owned = self.get(self.root / config.LEGACY.state)['claude_agents']
+        self.assertNotIn(self.retired, owned)
+        self.assertEqual(owned[self.remaining], hashlib.sha256((self.root / self.remaining).read_bytes()).hexdigest())
+
+    def test_legacy_v1_journal_rejects_agent_paths(self):
+        self.interrupt_agent_removal()
+        self.to_legacy()
+        legacy = self.root / config.LEGACY.journal
+        journal = self.get(legacy)
+        journal['version'] = 1
+        journal['files'] = {name: entry for name, entry in journal['files'].items() if config.is_agent_path(name)}
+        self.put(legacy, journal)
+        before = self.file_snapshot()
+        with self.assertRaisesRegex(config.ConfigError, 'Invalid recovery path'):
+            config.recover_all(self.root)
+        self.assertEqual(self.file_snapshot(), before)
+
+    def test_both_journals_present_refuses_without_changes(self):
+        self.interrupt_sync()
+        current = self.get(self.root / config.JOURNAL)
+        legacy = self.root / config.LEGACY.journal
+        self.put(legacy, {**current, 'version': 2})
+        before = self.file_snapshot()
+        with self.assertRaisesRegex(config.ConfigError, 'Two recovery journals: .planning/.gsd-cli-journal.json '
+                                    'and .gsd-cli/local/journal.json; inspect both before init'):
+            config.recover_all(self.root)
+        self.assertEqual(self.file_snapshot(), before)
+        with self.assertRaisesRegex(config.ConfigError, 'Two recovery journals'):
+            config.initialize(self.root)
+        self.assertTrue(legacy.exists() and (self.root / config.JOURNAL).exists())
+
+    def test_current_location_rejects_v1_and_v2(self):
+        self.interrupt_sync()
+        path = self.root / config.JOURNAL
+        journal = self.get(path)
+        self.assertEqual(journal['version'], config.JOURNAL_VERSION)
+        for version in (1, 2):
+            with self.subTest(version=version):
+                self.put(path, {**journal, 'version': version})
+                before = self.file_snapshot()
+                with self.assertRaisesRegex(config.ConfigError,
+                                            'Invalid recovery journal; inspect .gsd-cli/local/journal.json'):
+                    config.recover_all(self.root)
+                self.assertEqual(self.file_snapshot(), before)
+
+    def test_legacy_location_rejects_v3_and_current_paths(self):
+        self.interrupt_sync()
+        files = self.to_legacy()
+        legacy = self.root / config.LEGACY.journal
+        self.put(legacy, {'version': 3, 'files': files, 'untrack': False})
+        before = self.file_snapshot()
+        with self.assertRaisesRegex(config.ConfigError,
+                                    'Invalid recovery journal; inspect .planning/.gsd-cli-journal.json'):
+            config.recover_all(self.root)
+        self.assertEqual(self.file_snapshot(), before)
+        moved = {config.DEFAULT if name == config.LEGACY.default else name: entry for name, entry in files.items()}
+        self.put(legacy, {'version': 2, 'files': moved, 'untrack': False})
+        with self.assertRaisesRegex(config.ConfigError, 'Invalid recovery path'):
+            config.recover_all(self.root)
+
+    def test_initialize_replays_legacy_journal_before_anything_else(self):
+        self.interrupt_sync()
+        files = self.to_legacy()
+        with mock.patch.object(config, 'git_tracked', side_effect=RuntimeError('stop after recovery')), \
+                self.assertRaisesRegex(RuntimeError, 'stop after recovery'):
+            config.initialize(self.root)
+        for name, entry in files.items():
+            self.assertEqual(config.read_bytes(self.root / name), base64.b64decode(entry['after']), name)
+        self.assertFalse((self.root / config.LEGACY.journal).exists())
+
+
+class LegacyIgnoreTests(unittest.TestCase):
+    def test_removes_rules_only_inside_blocks(self):
+        text = ('/.gsd-cli-tmp-*\n\n# gsd-cli project configuration\n!/.planning/\n/.planning/*\n'
+                '!/gsd-cli.config.json\n/.planning/config.json\n/.gsd-cli-tmp-*\n')
+        self.assertEqual(config.strip_legacy_rules(text),
+                         '/.gsd-cli-tmp-*\n\n# gsd-cli project configuration\n!/.planning/\n/.planning/*\n'
+                         '/.planning/config.json\n')
+
+    def test_cleans_every_block_and_drops_emptied_ones(self):
+        text = ('a\n\n# gsd-cli project configuration\n!/gsd-cli.config.json\n\n'
+                '# gsd-cli project configuration\n/.gsd-cli-tmp-*\n/x\n')
+        self.assertEqual(config.strip_legacy_rules(text), 'a\n\n# gsd-cli project configuration\n/x\n')
+
+    def test_agent_block_ends_config_block_and_is_untouched(self):
+        agents = '# BEGIN gsd-cli generated Claude agents\n/.gsd-cli-tmp-*\n# END gsd-cli generated Claude agents\n'
+        text = '# gsd-cli project configuration\n/.gsd-cli-tmp-*\n' + agents
+        self.assertEqual(config.strip_legacy_rules(text), agents)
+        text = 'x\n\n# gsd-cli project configuration\n/.gsd-cli-tmp-*\n/y\n' + agents
+        self.assertEqual(config.strip_legacy_rules(text), 'x\n\n# gsd-cli project configuration\n/y\n' + agents)
+
+    def test_crlf_preserved(self):
+        text = 'a\r\n\r\n# gsd-cli project configuration\r\n/.gsd-cli-tmp-*\r\n/x\r\n'
+        self.assertEqual(config.strip_legacy_rules(text), 'a\r\n\r\n# gsd-cli project configuration\r\n/x\r\n')
+        self.assertEqual(config.strip_legacy_rules('a\r\n\r\n# gsd-cli project configuration\r\n/.gsd-cli-tmp-*\r\n'), 'a\r\n')
+
+
+class MigrationTests(ConfigTests):
+    """init moves a 3.x project into .gsd-cli/ in one recoverable transaction."""
+
+    MOVES = (('gsd-cli.config.json', '.gsd-cli/policy.json'),
+             ('.planning/config.default.json', '.gsd-cli/config.default.json'),
+             ('.planning/.gsd-cli-sync.json', '.gsd-cli/local/sync.json'),
+             ('.gsd-cli/README.md', '.gsd-cli/docs/README.md'))
+    IGNORE_3X = ('# gsd-cli project configuration\n!/.planning/\n/.planning/*\n!/.gitignore\n'
+                 '!/gsd-cli.config.json\n!/.planning/config.default.json\n/.planning/config.json\n'
+                 '/.planning/.gsd-cli-*\n/.planning/.gsd-cli.lock\n/.gsd-cli-tmp-*\n')
+
+    def setUp(self):
+        super().setUp()
+        self.git('init', '-q')
+
+    def fresh_project(self):
+        """Replace the fixture project with an empty one, for subtests."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.working = self.root / '.planning/config.json'
+        self.default = self.root / '.gsd-cli/config.default.json'
+        self.state = self.root / '.gsd-cli/local/sync.json'
+        self.policy_file = self.root / '.gsd-cli/policy.json'
+        (self.root / '.planning').mkdir()
+        self.put(self.working, {'custom': {'keep': True}, 'workflow': {'_auto_chain_active': True}})
+        self.git('init', '-q')
+
+    def legacy_project(self, agents=False):
+        """Build the 3.x layout from a current init; returns {old path: JSON or page bytes}."""
+        from gsd_cli import docs_render
+        self.init()
+        ignore = self.IGNORE_3X
+        if agents:
+            self.sync('claude')
+            text = (self.root / '.gitignore').read_text()
+            ignore += text[text.index(config.AGENT_BLOCK_START.decode()):]
+        old = {}
+        for legacy, new in self.MOVES[:3]:
+            os.replace(self.root / new, self.root / legacy)
+            old[legacy] = self.get(self.root / legacy)
+        shutil.rmtree(self.root / '.gsd-cli')
+        (self.root / '.gitignore').write_text(ignore)
+        (self.root / '.gsd-cli').mkdir()
+        page = (docs_render.marker({'claude': '1.25.0'}) + '\n# page\r\n').encode() + b'\xff\n'
+        (self.root / '.gsd-cli/README.md').write_bytes(page)
+        old['.gsd-cli/README.md'] = page
+        (self.root / '.planning/.gsd-cli.lock').touch()
+        return old
+
+    def tree(self):
+        return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob('*')
+                if p.is_file() and not p.name.endswith('.lock') and '.git' not in p.relative_to(self.root).parts}
+
+    def test_init_migrates_every_file_and_second_init_is_noop(self):
+        old = self.legacy_project()
+        moved = config.initialize(self.root)
+        self.assertEqual(sorted(moved), sorted(self.MOVES))
+        for path in old:
+            self.assertFalse((self.root / path).exists(), path)
+        for legacy, new in self.MOVES[:3]:
+            self.assertEqual(self.get(self.root / new), old[legacy], new)
+        self.assertEqual((self.root / '.gsd-cli/docs/README.md').read_bytes(), old['.gsd-cli/README.md'])
+        self.assertFalse((self.root / '.planning/.gsd-cli.lock').exists())
+        self.assertFalse((self.root / config.JOURNAL).exists())
+        self.assertFalse(config.is_legacy(self.root))
+        before = self.file_snapshot()
+        self.assertEqual(config.initialize(self.root), [])
+        self.assertEqual(self.file_snapshot(), before)
+        rules = (self.root / '.gitignore').read_text().splitlines()
+        for rule in config.LEGACY_RULES:
+            self.assertNotIn(rule, rules)
+        self.assertIn('!/.planning/', rules)
+        self.assertIn('/.planning/*', rules)
+
+    def test_migration_keeps_planning_ignored_by_block_rules(self):
+        self.legacy_project()
+        (self.root / '.gitignore').write_text(self.IGNORE_3X)
+        config.initialize(self.root)
+        self.assertTrue(config.ignored(self.root, '.planning/STATE.md'))
+        text = (self.root / '.gitignore').read_text()
+        for rule in config.LEGACY_RULES:
+            self.assertNotIn(rule, text.splitlines())
+        before = self.file_snapshot()
+        self.assertEqual(config.initialize(self.root), [])
+        self.assertEqual(self.file_snapshot(), before)
+
+    def test_interrupted_migration_is_completed_by_next_init(self):
+        for agents in (False, True):
+            with self.subTest(agents=agents):
+                self.check_interrupted_migration(agents)
+
+    def check_interrupted_migration(self, agents):
+        self.fresh_project()
+        self.legacy_project(agents)
+        original = config.atomic_write
+        journal = lambda: self.root / config.JOURNAL
+        writes = []
+
+        def counting(path, content, **kwargs):
+            if path != journal():
+                writes.append(path)
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=counting):
+            config.initialize(self.root)
+        expected = self.tree()
+        self.assertGreaterEqual(len(writes), 5)
+        for step in range(len(writes)):
+            with self.subTest(step=step):
+                self.fresh_project()
+                self.legacy_project(agents)
+                calls = []
+
+                def interrupt(path, content, **kwargs):
+                    if path != journal():
+                        if len(calls) == step:
+                            raise OSError(f'interrupt before write {step}')
+                        calls.append(path)
+                    return original(path, content, **kwargs)
+                with mock.patch.object(config, 'atomic_write', side_effect=interrupt), \
+                        self.assertRaisesRegex(OSError, 'interrupt'):
+                    config.initialize(self.root)
+                self.assertTrue(journal().exists())
+                self.assertEqual(config.initialize(self.root), sorted(self.MOVES))
+                self.assertFalse(journal().exists())
+                self.assertEqual(self.tree(), expected)
+
+    def test_marked_dot_file_in_legacy_docs_is_not_a_page(self):
+        from gsd_cli import docs_render
+        self.legacy_project()
+        marked = docs_render.marker({'claude': '1.25.0'}).encode() + b'\n# hidden\n'
+        for name in ('.x.md', '.md'):
+            (self.root / '.gsd-cli' / name).write_bytes(marked)
+        self.assertEqual(sorted(config.legacy_files(self.root)), sorted(old for old, _ in self.MOVES))
+        config.initialize(self.root)
+        for name in ('.x.md', '.md'):
+            self.assertEqual((self.root / '.gsd-cli' / name).read_bytes(), marked)
+        self.assertFalse(config.is_legacy(self.root))
+
+    def test_migration_stays_legacy_until_all_new_paths_are_written(self):
+        self.legacy_project()
+        original = config.atomic_write
+
+        def interrupt(path, content, **kwargs):
+            if content is None and path != self.root / config.JOURNAL:
+                missing = [new for _, new in self.MOVES if not (self.root / new).exists()]
+                if missing:
+                    raise AssertionError(f'deletion before new paths exist: {missing}')
+                raise OSError('interrupt before first deletion')
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=interrupt), \
+                self.assertRaisesRegex(OSError, 'interrupt'):
+            config.initialize(self.root)
+        self.assertTrue((self.root / config.JOURNAL).exists())
+        self.assertTrue(config.is_legacy(self.root))
+        with self.assertRaises(config.ConfigError):
+            config.require_current_layout(self.root)
+
+    def test_recover_all_reports_moves_of_replayed_migration(self):
+        self.legacy_project()
+        original = config.atomic_write
+
+        def interrupt(path, content, **kwargs):
+            if path != self.root / config.JOURNAL:
+                raise OSError('interrupted')
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=interrupt), \
+                self.assertRaisesRegex(OSError, 'interrupted'):
+            config.initialize(self.root)
+        self.assertEqual(config.recover_all(self.root), sorted(self.MOVES))
+        self.assertEqual(config.recover_all(self.root), [])
+
+    def test_owned_agents_survive_migration(self):
+        old = self.legacy_project(agents=True)
+        owned = old['.planning/.gsd-cli-sync.json']['claude_agents']
+        self.assertTrue(owned)
+        config.initialize(self.root)
+        self.assertEqual(self.get(self.state)['claude_agents'], owned)
+        self.sync('claude')
+        self.assertEqual(self.get(self.state)['claude_agents'], owned)
+
+    def test_identical_old_and_new_removes_old(self):
+        old = self.legacy_project()
+        (self.root / '.gsd-cli/local').mkdir(parents=True)
+        shutil.copyfile(self.root / 'gsd-cli.config.json', self.policy_file)
+        (self.root / '.gsd-cli/docs').mkdir()
+        (self.root / '.gsd-cli/docs/README.md').write_bytes(old['.gsd-cli/README.md'])
+        moved = config.initialize(self.root)
+        self.assertEqual(sorted(moved), sorted(self.MOVES[1:3]))
+        self.assertFalse((self.root / 'gsd-cli.config.json').exists())
+        self.assertFalse((self.root / '.gsd-cli/README.md').exists())
+        self.assertEqual(self.get(self.policy_file), old['gsd-cli.config.json'])
+        self.assertEqual((self.root / '.gsd-cli/docs/README.md').read_bytes(), old['.gsd-cli/README.md'])
+
+    def test_differing_old_and_new_refuses_and_writes_nothing(self):
+        for legacy, new in self.MOVES:
+            with self.subTest(old=legacy):
+                self.fresh_project()
+                self.legacy_project()
+                (self.root / new).parent.mkdir(parents=True, exist_ok=True)
+                (self.root / new).write_text('{"different": true}\n')
+                before = self.tree()
+                with self.assertRaisesRegex(config.ConfigError,
+                                            f'{legacy} and {new} both exist and differ; keep one and rerun init'):
+                    config.initialize(self.root)
+                self.assertEqual(self.tree(), before)
+                self.assertFalse((self.root / config.JOURNAL).exists())
+
+    def test_unmarked_top_level_file_survives(self):
+        self.legacy_project()
+        (self.root / '.gsd-cli/NOTES.md').write_text('mine\n')
+        moved = config.initialize(self.root)
+        self.assertNotIn('.gsd-cli/NOTES.md', dict(moved))
+        self.assertEqual((self.root / '.gsd-cli/NOTES.md').read_text(), 'mine\n')
+        self.assertFalse((self.root / '.gsd-cli/docs/NOTES.md').exists())
+
+    def test_tracked_working_config_untracked_in_same_init(self):
+        self.legacy_project()
+        self.git('add', '-f', config.WORKING)
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
+        moved = config.initialize(self.root)
+        self.assertEqual(self.git('ls-files', config.WORKING), '')
+        self.assertTrue(self.working.exists())
+        self.assertEqual(sorted(moved), sorted(self.MOVES))
+        self.assertFalse(config.is_legacy(self.root))
+
+    def test_policy_only_legacy_project_migrates_and_seeds(self):
+        policy = load_default()
+        self.put(self.root / 'gsd-cli.config.json', policy)
+        moved = config.initialize(self.root)
+        self.assertEqual(moved, [('gsd-cli.config.json', '.gsd-cli/policy.json')])
+        self.assertFalse((self.root / 'gsd-cli.config.json').exists())
+        self.assertEqual(self.get(self.policy_file), policy)
+        self.assertTrue(self.default.exists())
+        self.assertEqual(self.get(self.default)['custom'], {'keep': True})
+        self.assertIn('managed', self.get(self.state))
+
+    def test_migrated_policy_is_used_not_reseeded(self):
+        self.legacy_project()
+        policy = self.get(self.root / 'gsd-cli.config.json')
+        policy['gsd']['min_version'] = '1.99.0'
+        self.put(self.root / 'gsd-cli.config.json', policy)
+        config.initialize(self.root)
+        self.assertEqual(self.get(self.policy_file)['gsd']['min_version'], '1.99.0')
+
+    def test_init_holds_old_lock_during_migration(self):
+        self.legacy_project()
+        before = self.tree()
+        with open(self.root / '.planning/.gsd-cli.lock', 'a') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(config.ConfigError, 'Another gsd-cli process'):
+                config.initialize(self.root)
+        self.assertEqual(self.tree(), before)
+        self.assertTrue((self.root / '.planning/.gsd-cli.lock').exists())
+        self.assertFalse((self.root / '.gsd-cli/local').exists())
+
+    def test_old_lock_is_taken_before_legacy_journal_replay(self):
+        order = []
+        original_recover = config.recover_all
+        real_flock = fcntl.flock
+
+        def flock(handle, operation):
+            if operation & fcntl.LOCK_EX:
+                order.append(Path(handle.name).relative_to(self.root).as_posix())
+            return real_flock(handle, operation)
+
+        def recover(root):
+            order.append('recover')
+            return original_recover(root)
+        self.legacy_project()
+        with mock.patch.object(config.fcntl, 'flock', side_effect=flock), \
+                mock.patch.object(config, 'recover_all', side_effect=recover):
+            config.initialize(self.root)
+        self.assertEqual(order[:3], ['.planning/.gsd-cli.lock', config.LOCK, 'recover'])
+
+    def test_init_without_planning_lock_dir_does_not_create_old_lock(self):
+        self.init()
+        self.assertFalse((self.root / '.planning/.gsd-cli.lock').exists())
+
+    def test_replayed_legacy_journal_is_then_migrated(self):
+        old = self.legacy_project()
+        policy = old['gsd-cli.config.json']
+        replayed = copy.deepcopy(policy)
+        replayed['gsd']['min_version'] = '1.98.0'
+        before = (self.root / 'gsd-cli.config.json').read_bytes()
+        after = config.serialize(replayed).encode()
+        (self.root / 'gsd-cli.config.json').write_bytes(after)
+        self.put(self.root / config.LEGACY.journal, {
+            'version': 2, 'untrack': False,
+            'files': {'gsd-cli.config.json': {'before': base64.b64encode(before).decode(),
+                                              'after': base64.b64encode(after).decode()}}})
+        moved = config.initialize(self.root)
+        self.assertIn(('gsd-cli.config.json', '.gsd-cli/policy.json'), moved)
+        self.assertEqual(self.get(self.policy_file)['gsd']['min_version'], '1.98.0')
+        self.assertFalse((self.root / config.LEGACY.journal).exists())
+        self.assertFalse(config.is_legacy(self.root))
+
+    def test_page_paths_and_v3_targets(self):
+        for name in ('.gsd-cli/README.md', '.gsd-cli/docs/README.md', '.gsd-cli/docs/a.b.md'):
+            self.assertTrue(config.is_page_path(name), name)
+        for name in ('.gsd-cli/.hidden.md', '.gsd-cli/docs/../x.md', '.gsd-cli/sub/x.md', '.gsd-cli/x.txt',
+                     '.gsd-cli/docs/.md', '.gsd-cli/...md', 'README.md', '.gsd-cli/local/x.md'):
+            self.assertFalse(config.is_page_path(name), name)
+        for name in (*config.targets(config.CURRENT), config.LEGACY.policy, config.LEGACY.default,
+                     config.LEGACY.state, '.gsd-cli/README.md', '.gsd-cli/docs/README.md'):
+            self.assertTrue(config.is_v3_target(name), name)
+        for name in (config.LEGACY.journal, config.LEGACY.lock, config.JOURNAL, config.LOCK, 'other.json'):
+            self.assertFalse(config.is_v3_target(name), name)
+
+    def test_transaction_rejects_other_deletions(self):
+        self.init()
+        for name in (config.POLICY, config.WORKING, '.gitignore', '.gsd-cli/docs/README.md'):
+            with self.subTest(name=name), self.assertRaisesRegex(config.ConfigError, 'Invalid transaction path'):
+                config.transaction(self.root, {name: None})
+
+    def test_recovery_rejects_deletion_of_current_targets(self):
+        self.init()
+        image = base64.b64encode(self.policy_file.read_bytes()).decode()
+        self.put(self.root / config.JOURNAL, {'version': 3, 'untrack': False,
+                                              'files': {config.POLICY: {'before': image, 'after': None}}})
+        with self.assertRaisesRegex(config.ConfigError, 'Invalid recovery image'):
+            config.recover_all(self.root)

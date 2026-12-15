@@ -5,6 +5,8 @@ packaged launcher in an existing GSD project. Run the steps one at a time.
 You need Python 3.10+, Linux/macOS, and an existing `.planning/` directory.
 The launcher does not create GSD requirements or a roadmap.
 
+Coming from gsd-cli 3.x? `gsd-cli init` moves its files into `.gsd-cli/`; see [Moving from 3.x](docs/configuration.md#moving-from-3x).
+
 ## 1. Install the packaged launcher
 
 If `pipx list` already shows `gsd-workflow-cli` and `gsd-cli --help` lists
@@ -86,10 +88,10 @@ removes the working config from the Git index while leaving it on disk.
 
 | File | Purpose | Git |
 |---|---|---|
-| `gsd-cli.config.json` | Runtime blueprints, efforts, reviewers, minimum GSD version | Track |
-| `.planning/config.default.json` | Persistent GSD settings outside launcher ownership | Track |
+| `.gsd-cli/policy.json` | Runtime blueprints, efforts, reviewers, minimum GSD version | Track |
+| `.gsd-cli/config.default.json` | Persistent GSD settings outside launcher ownership | Track |
 | `.planning/config.json` | Effective configuration used by GSD | Ignore |
-| `.planning/.gsd-cli-sync.json` | Local capture baseline and ownership metadata | Ignore |
+| `.gsd-cli/local/sync.json` | Local capture baseline and ownership metadata | Ignore |
 
 The launcher generates the effective policy in the working config on the next
 successful launch. `init` itself does not launch an AI CLI.
@@ -103,10 +105,10 @@ will recreate the local working config and baseline.
 ```sh
 git status --short
 git diff -- .gitignore
-cat gsd-cli.config.json
-cat .planning/config.default.json
+cat .gsd-cli/policy.json
+cat .gsd-cli/config.default.json
 
-git add gsd-cli.config.json .planning/config.default.json .gitignore
+git add .gsd-cli .gitignore
 git diff --cached
 ```
 
@@ -134,7 +136,7 @@ Historical version-one commands such as `gsd-cli plan codex high` and `gsd-cli e
     Choose `phases.<phase>.effort` separately. The v1 Codex runtime tier map used each tier’s `session_effort` as its `reasoning_effort`. Workflow-specific session adjustments applied to the main CLI only. For Claude, v1 wrote no effort into the runtime tier map. Use the old detailed preview to inspect the resolver and installed agent frontmatter, then choose explicit v2 effort values for the phase and any roles that need exceptions. In either runtime, carry `agent_efforts.<role>` into `agents.<role>.effort`. Where requested and installed Claude effort differed, decide which value the generated project definition should request. Check each role against the selected catalog. An explicitly listed role without a recognized phase needs both model and effort.
 
 4. Under each runtime's `review`, move the reviewer definitions into `reviewer_instances`, select the roster in `default_reviewers`, copy the per-adapter efforts into `effort`, and set `parallel_lanes`. Choose a single review configuration for all that runtime’s blueprints. Different old workflow rosters require an explicit project choice.
-5. Remove retired workflow, tier, permission and reviewer-group fields. Set `schema_version` to `2` and save the complete file as `gsd-cli.config.json`. Update shell aliases and automation to pass the blueprint explicitly. Use `--secure` wherever you previously relied on normal permission prompts, including Claude planning.
+5. Remove retired workflow, tier, permission and reviewer-group fields. Set `schema_version` to `2` and save the complete file as `.gsd-cli/policy.json`. Update shell aliases and automation to pass the blueprint explicitly. Use `--secure` wherever you previously relied on normal permission prompts, including Claude planning.
 6. Run `gsd-cli policy`, `gsd-cli check` and a preview for each blueprint you converted. Review model and effort provenance for representative agents before launching. Keep the local baseline and working config available so the launcher can retire paths it previously owned. Version-one launch logs remain readable through `gsd-cli sessions`.
 
 For example, with the shipped v1 policy, the historical launch `gsd-cli plan claude high` used normal Claude permissions. If you named the converted blueprint `plan-high`, its equivalent launch is `gsd-cli claude plan-high --secure`. In the old high planning session, the execution phase still followed `phase_defaults.execution` (medium), so the converted Claude blueprint uses `opus` for that phase and `fable` for planning.
