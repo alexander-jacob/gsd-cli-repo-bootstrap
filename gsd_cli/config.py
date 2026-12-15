@@ -848,8 +848,14 @@ def ignore_text(root: Path) -> str:
     original = read_text(root / '.gitignore') or ''
     lines = original.splitlines()
     additions = []
-    if ignored(root, '.gsd-cli') and '!/.gsd-cli/' not in lines:
+    # Reopen rules must follow earlier rules, even when their text already exists.
+    if ignored(root, '.gsd-cli'):
         additions.append('!/.gsd-cli/')
+    # Generated pages are tracked too: a broad rule such as `*` would hide them.
+    if ignored(root, '.gsd-cli/docs'):
+        additions.append('!/.gsd-cli/docs/')
+    if ignored(root, '.gsd-cli/docs/README.md'):
+        additions.append('!/.gsd-cli/docs/*.md')
     for name in ('.gitignore', POLICY, DEFAULT):
         rule = '!/' + name
         if rule not in lines or ignored(root, name):

@@ -112,6 +112,14 @@ class DocsFilesTests(fixtures.GsdCliFixture):
     def docs(self):
         return self.project / '.gsd-cli/docs'
 
+    def test_symlinked_docs_directory_is_refused(self):
+        target = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, target, True)
+        self.docs().symlink_to(target)
+        with self.assertRaisesRegex(config.ConfigError, 'Refusing symlink'):
+            generate(self.project)
+        self.assertEqual(list(target.iterdir()), [])
+
     def test_generate_then_check_is_clean(self):
         result = generate(self.project)
         self.assertEqual([(f.path, f.action) for f in result.files],

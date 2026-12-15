@@ -893,8 +893,11 @@ except config.ConfigError as exc:
 
     def test_generated_ignore_rules_are_trackable_under_wildcard(self):
         self.git('init', '-q')
-        (self.root / '.gitignore').write_text('/*\n')
+        (self.root / '.gitignore').write_text('*\n')
         self.init()
+        for name in ('.gsd-cli/policy.json', '.gsd-cli/docs/README.md'):
+            self.assertFalse(config.ignored(self.root, name), name)
+        self.assertTrue(config.ignored(self.root, '.gsd-cli/local/sync.json'))
         self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', '--no-index', '.gitignore'], cwd=self.root).returncode, 1)
 
 
@@ -975,14 +978,42 @@ class LayoutTests(ConfigTests):
                 if name != '.gsd-cli':
                     (self.root / '.gsd-cli').mkdir()
                 (self.root / name).symlink_to(target)
+                if name == '.gsd-cli/docs':
+                    continue  # tests/test_docs.py exercises docs.generate
                 with self.assertRaisesRegex(config.ConfigError, 'Refusing symlink'):
-                    if name == '.gsd-cli/docs':
-                        # docs.generate writes its pages through this very check.
-                        config.safe_path(self.root / docs.DOCS_DIR / 'README.md')
-                    else:
-                        config.initialize(self.root)
+                    config.initialize(self.root)
                 self.assertFalse((self.root / '.gsd-cli/policy.json').exists())
                 self.assertEqual(list(target.iterdir()), [])
+
+    def test_reopened_home_is_reopened_again_after_overriding_rule(self):
+        (self.root / '.gitignore').write_text('!/.gsd-cli/\n.gsd-cli/\n')
+        self.init()
+        self.assertFalse(config.ignored(self.root, '.gsd-cli/policy.json'))
+        self.assertTrue(config.ignored(self.root, '.gsd-cli/local/sync.json'))
+
+    def test_sync_recreates_missing_planning_directory(self):
+        self.init()
+        self.working.unlink()
+        self.working.parent.rmdir()
+        self.sync()
+        self.assertTrue(self.working.is_file())
+
+    def test_interrupted_write_after_planning_creation_resumes(self):
+        self.init()
+        self.working.unlink()
+        self.working.parent.rmdir()
+        write = config.atomic_write
+        def fail_working(path, content, **kwargs):
+            if path == self.working:
+                raise OSError('interrupted after .planning creation')
+            return write(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=fail_working), self.assertRaises(OSError):
+            self.sync()
+        self.assertTrue(self.working.parent.is_dir())
+        self.assertTrue((self.root / config.JOURNAL).exists())
+        config.recover(self.root)
+        self.assertTrue(self.working.is_file())
+        self.assertFalse((self.root / config.JOURNAL).exists())
 
     def test_preview_lock_creates_nothing(self):
         with config.preview_lock(self.root):
