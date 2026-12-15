@@ -250,7 +250,7 @@ class GsdCliTestCase(GsdCliFixture):
         self.config_path.unlink()
         result = self.run_launcher('status')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('expected .planning/config.json', result.stderr)
+        self.assertIn('expected .planning/config.json, .gsd-cli/policy.json or .gsd-cli/config.default.json', result.stderr)
 
     def test_runtime_requires_its_own_blueprint(self):
         self.initialize()

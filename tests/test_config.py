@@ -51,7 +51,7 @@ class DiscoverTests(unittest.TestCase):
 
     def test_bare_planning_found_only_when_allowed(self):
         (self.root / '.planning/codebase').mkdir(parents=True)
-        with self.assertRaisesRegex(config.ConfigError, 'expected .planning/config.json'):
+        with self.assertRaisesRegex(config.ConfigError, 'expected .planning/config.json, .gsd-cli/policy.json or .gsd-cli/config.default.json'):
             config.discover(self.root)
         self.assertEqual(config.discover(self.root, allow_bare=True), self.root.resolve())
 

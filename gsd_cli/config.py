@@ -142,7 +142,7 @@ def discover(start: Path | None = None, allow_bare: bool = False) -> Path:
     if allow_bare:
         raise ConfigError('No GSD project found: run a GSD command such as gsd-map-codebase '
                           'or gsd-new-project first to create .planning/')
-    raise ConfigError('No GSD project found: expected .planning/config.json or config.default.json')
+    raise ConfigError('No GSD project found: expected .planning/config.json, .gsd-cli/policy.json or .gsd-cli/config.default.json')
 
 
 def safe_path(path: Path) -> None:
