@@ -30,6 +30,10 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Added
+
+- `gsd-cli docs` writes linked Markdown pages for every blueprint into `.gsd-cli/`: an index comparing the blueprints and one page per blueprint with a Mermaid diagram of the GSD workflow, showing which command starts which agent with which model and effort. `gsd-cli docs --check` fails when the committed pages no longer match the policy, the tracked defaults or the installed GSD, so CI can keep them current.
+
 ## [3.1.2](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/tag/v3.1.2) — 2026-12-14
 
 ### Fixed

@@ -29,4 +29,5 @@ persistent GSD edits without mixing them with generated launch settings.
 
 [See how gsd-cli addresses this](solution.md), then follow the
 [configuration guide](configuration.md). Already initialized? Start with the
-[check commands](checks.md).
+[check commands](checks.md). To share the blueprints with your team, see the
+[blueprint pages](blueprint-docs.md).
