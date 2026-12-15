@@ -163,6 +163,24 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         generate(self.project)
         self.assertEqual(check(self.project).reason, 'ok')
 
+    def test_different_runtime_keys_are_drift_not_version_mismatch(self):
+        # The policy requires every runtime, so a key set can only differ in
+        # markers written for another runtime set; only shared keys are compared.
+        generate(self.project)
+        for page, old, new in (('README.md', ' codex=1.25.0', ''),
+                               ('claude-high.md', 'codex=1.25.0', 'codex=1.25.0 opencode=9.9.9')):
+            path = self.docs() / page
+            path.write_text(path.read_text().replace(old, new, 1))
+        r = check(self.project)
+        self.assertEqual((r.reason, r.recorded), ('drift', {'claude': '1.25.0'}))
+        self.assertEqual([f.path for f in r.files if f.action != 'unchanged'],
+                         ['.gsd-cli/README.md', '.gsd-cli/claude-high.md'])
+        page = self.docs() / 'codex-low.md'
+        page.write_text(page.read_text().replace('codex=1.25.0', 'codex=1.24.0', 1))
+        self.assertEqual(check(self.project).reason, 'gsd_version_mismatch')
+        generate(self.project)
+        self.assertEqual(check(self.project).reason, 'ok')
+
     def test_disagreeing_markers_are_version_mismatch(self):
         generate(self.project)
         page = self.docs() / 'codex-low.md'

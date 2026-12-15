@@ -210,7 +210,10 @@ def plan(root: Path) -> tuple[DocsResult, dict[str, bytes | None]]:
         actions.append(FileAction(path, action, content))
         before[path] = existing
     recorded = markers[0] if markers else {}
-    if any(found != installed for found in markers):
+    # Only runtimes both recorded and installed are compared: a different key
+    # set alone changes the content and shows as drift.
+    if any(found[runtime] != version for found in markers
+           for runtime, version in installed.items() if runtime in found):
         reason = 'gsd_version_mismatch'
     elif any(a.action != 'unchanged' for a in actions):
         reason = 'drift'
