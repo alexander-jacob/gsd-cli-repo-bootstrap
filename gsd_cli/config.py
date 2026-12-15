@@ -1106,7 +1106,11 @@ def initialize(root: Path) -> list[tuple[str, str]]:
             state['provisional'] = provisional
         ignores = ignore_text(root)
         validate_ignores(root, ignores)
-        contents = {**migration, POLICY: serialize(policy), DEFAULT: serialize(default),
-                    STATE: serialize(state), '.gitignore': ignores}
+        # Apply order is insertion order: every new-path write precedes the 3.x
+        # deletions, so the project stays legacy until the last new file exists.
+        contents = {**{name: data for name, data in migration.items() if data is not None},
+                    POLICY: serialize(policy), DEFAULT: serialize(default),
+                    STATE: serialize(state), '.gitignore': ignores,
+                    **{name: None for name, data in migration.items() if data is None}}
         transaction(root, contents, untrack=git_tracked(root))
     return moved

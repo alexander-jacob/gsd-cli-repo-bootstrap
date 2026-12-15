@@ -1384,6 +1384,25 @@ class MigrationTests(ConfigTests):
             self.assertEqual((self.root / '.gsd-cli' / name).read_bytes(), marked)
         self.assertFalse(config.is_legacy(self.root))
 
+    def test_migration_stays_legacy_until_all_new_paths_are_written(self):
+        self.legacy_project()
+        original = config.atomic_write
+
+        def interrupt(path, content, **kwargs):
+            if content is None and path != self.root / config.JOURNAL:
+                missing = [new for _, new in self.MOVES if not (self.root / new).exists()]
+                if missing:
+                    raise AssertionError(f'deletion before new paths exist: {missing}')
+                raise OSError('interrupt before first deletion')
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=interrupt), \
+                self.assertRaisesRegex(OSError, 'interrupt'):
+            config.initialize(self.root)
+        self.assertTrue((self.root / config.JOURNAL).exists())
+        self.assertTrue(config.is_legacy(self.root))
+        with self.assertRaises(config.ConfigError):
+            config.require_current_layout(self.root)
+
     def test_owned_agents_survive_migration(self):
         old = self.legacy_project(agents=True)
         owned = old['.planning/.gsd-cli-sync.json']['claude_agents']
