@@ -26,6 +26,26 @@ class JsonErrorTests(fixtures.GsdCliFixture):
         self.assertEqual(body['schema_version'], 2)
         return body
 
+    def test_docs_json_requires_check(self):
+        result = self.run_launcher('docs', '--json')
+        self.assertEqual(result.returncode, 2)
+        body = self.envelope(result)
+        self.assertEqual((body['command'], body['error']['kind']), ('docs', 'usage'))
+        self.assertFalse((self.project / '.gsd-cli').exists())
+
+    def test_docs_check_json_reports_drift(self):
+        self.initialize_docs()
+        result = self.run_launcher('docs', '--check', '--json')
+        body = self.envelope(result)
+        self.assertEqual((result.returncode, body['ok'], body['data']['reason'], body['error']['kind']),
+                         (1, False, 'drift', 'requirements'))
+        self.assertIn({'path': '.gsd-cli/README.md', 'action': 'create'}, body['data']['files'])
+        schema = json.loads(self.run_launcher('schema', 'docs', cwd=self.root).stdout)
+        Draft202012Validator(schema).validate(body)
+        self.assertEqual(self.run_launcher('docs').returncode, 0)
+        current = self.envelope(self.run_launcher('docs', '--check', '--json'))
+        self.assertEqual((current['ok'], current['data']['reason'], current['error']), (True, 'ok', None))
+
     def test_unknown_option_before_command_is_usage_envelope(self):
         result = self.run_launcher('--json', 'status')
         self.assertEqual(result.returncode, 2)
@@ -267,7 +287,7 @@ class SchemaCommandTests(fixtures.GsdCliFixture):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.split(), sorted(models.SCHEMAS))
         self.assertEqual(result.stdout.split(),
-                         ['check', 'error', 'policy', 'policy-file', 'preview', 'sessions', 'status'])
+                         ['check', 'docs', 'error', 'policy', 'policy-file', 'preview', 'sessions', 'status'])
 
     def test_prints_generated_schema(self):
         for name, model in models.SCHEMAS.items():
@@ -278,7 +298,7 @@ class SchemaCommandTests(fixtures.GsdCliFixture):
                 self.assertEqual(json.loads(result.stdout), model.model_json_schema())
 
     def test_cli_documents_validate_against_published_schemas(self):
-        names = ('check', 'error', 'policy', 'policy-file', 'preview', 'sessions', 'status')
+        names = ('check', 'docs', 'error', 'policy', 'policy-file', 'preview', 'sessions', 'status')
         validators = {}
         for name in names:
             with self.subTest(schema=name):

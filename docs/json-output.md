@@ -8,6 +8,7 @@ gsd-cli check codex --json
 gsd-cli policy --json
 gsd-cli claude medium --secure --config --json
 gsd-cli sessions codex --json
+gsd-cli docs --check --json
 gsd-cli schema preview
 ```
 
@@ -144,6 +145,36 @@ usable.
 
 The `launch.blueprint` field identifies new launches. Older records may carry `workflow`, `level` or `profile`. Reviewer comparison uses captured review settings when available. If several active reviewers share an adapter, the report can compare adapter effort without guessing the instance-specific model.
 
+## docs
+
+```sh
+gsd-cli docs --check --json
+```
+
+`--json` is accepted only with `--check`; `gsd-cli docs --json` is a usage
+error (exit 2). The check writes nothing.
+
+Payload: `project`, `files`, `gsd_versions`, `recorded_gsd_versions` and
+`reason`.
+
+- `files` lists every generated path under `.gsd-cli/` in path order, each with
+  `path` and `action`: `create`, `update`, `remove` or `unchanged`. `remove` is
+  a marked page whose blueprint is no longer in the policy.
+- `gsd_versions` maps each runtime to the installed GSD version the pages would
+  be generated from.
+- `recorded_gsd_versions` holds the GSD versions in the marker of an existing
+  page: the first, in path order, that disagrees with `gsd_versions` on a
+  shared runtime, otherwise the first one. It is empty when no generated page
+  exists yet.
+- `reason` is `ok`, `drift` (a page would be created, updated or removed) or
+  `gsd_version_mismatch` (a page was generated with a different GSD version;
+  this wins over `drift`).
+- `ok` is true only for `ok`. On `drift` and `gsd_version_mismatch` the command
+  exits 1 with error kind `requirements` and `data` still present.
+- An unmarked file at a page's path or a failing GSD registry reader is error
+  kind `config`; a missing GSD, one older than 1.25.0 or an unreadable
+  `VERSION` is kind `version`. These carry no `data`.
+
 ## Errors
 
 For example, `gsd-cli init --json` emits this usage error. An invocation with no JSON command has a null `command`.
@@ -170,7 +201,7 @@ For example, `gsd-cli init --json` emits this usage error. An invocation with no
 | `policy` | `gsd-cli.config.json` is invalid; the message starts with the offending path. |
 | `version` | A GSD version or `gsd.min_version` value could not be parsed. |
 | `os` | A file or process error. |
-| `requirements` | A `check` failed. `data` still lists every result. |
+| `requirements` | A `check` failed, or `docs --check` found `drift` or `gsd_version_mismatch`. `data` still lists every result. |
 | `incomplete` | A configuration preview could not collect all resolver evidence. `data` is still complete for what was found. |
 
 Message wording is not part of the contract; branch on `kind`, `reason`, `code`
@@ -184,7 +215,7 @@ gsd-cli schema status   # print one JSON Schema, not enveloped
 ```
 
 It works outside a project. Names: `status`, `check`, `policy`, `preview`,
-`sessions`, `error` (the envelope whose `command` is `null`) and `policy-file`
+`sessions`, `docs`, `error` (the envelope whose `command` is `null`) and `policy-file`
 (`gsd-cli.config.json` itself). An unknown name is a usage error. Schemas are
 generated from the same Pydantic models that produce the output, so they cannot
 drift from it.

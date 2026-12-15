@@ -11,8 +11,8 @@ from typing import NoReturn
 import click
 import pydantic
 
-from . import config, preview, resolver, sessions
-from .models import (JSON_COMMANDS, SCHEMAS, CheckData, CheckEntry, CheckEnvelope, ErrorInfo, PolicyData, PolicyEnvelope,
+from . import config, docs, preview, resolver, sessions
+from .models import (JSON_COMMANDS, SCHEMAS, CheckData, CheckEntry, CheckEnvelope, DocsData, DocsEnvelope, DocsFile, ErrorInfo, PolicyData, PolicyEnvelope,
                      PreviewEnvelope, SessionsEnvelope, StatusData, StatusEnvelope, dump, failure)
 from .policy import RUNTIMES, PolicyError, load_default, select_blueprint, validate
 from .versions import VersionError, check_installation, format_result
@@ -106,6 +106,48 @@ def policy_command(as_json):
             project=str(root.resolve()), path=str(path), policy=policy,
             differs_from_shipped=config.changed_paths(load_default(), policy))))
     click.echo(f'Policy valid: {path}')
+
+
+DOCS_VERBS = {'create': ('created', 'would create'), 'update': ('updated', 'would update'),
+              'remove': ('removed', 'would remove')}
+
+
+def docs_failure_message(result: docs.DocsResult) -> str:
+    if result.reason == 'drift':
+        return 'Pages are out of date; run gsd-cli docs and commit .gsd-cli/.'
+    clauses = [f'Pages were built from GSD {result.recorded[rt]} ({rt}), installed is {result.versions[rt]}'
+               for rt in RUNTIMES
+               if rt in result.recorded and rt in result.versions and result.recorded[rt] != result.versions[rt]]
+    if not clauses:
+        return 'Pages were generated with a different GSD version; run gsd-cli docs and commit .gsd-cli/.'
+    return '; '.join(clauses) + '; run gsd-cli docs and commit .gsd-cli/.'
+
+
+@cli.command('docs')
+@click.option('--check', 'check_only', is_flag=True, help='Report drift and write nothing.')
+@click.option('--json', 'as_json', is_flag=True, help='Print one machine-readable JSON envelope (with --check).')
+def docs_command(check_only, as_json):
+    """Write linked blueprint pages to .gsd-cli/ (--check: report drift, write nothing)."""
+    if as_json and not check_only:
+        raise click.UsageError('--json requires --check: gsd-cli docs --check --json')
+    root = config.discover()
+    project_policy(root)
+    result = docs.check(root) if check_only else docs.generate(root)
+    failed = check_only and result.reason != 'ok'
+    message = docs_failure_message(result) if failed else None
+    if as_json:
+        data = DocsData(project=str(root.resolve()), files=[DocsFile(path=f.path, action=f.action) for f in result.files],
+                        gsd_versions=result.versions, recorded_gsd_versions=result.recorded, reason=result.reason)
+        emit(DocsEnvelope(ok=not failed, data=data,
+                          error=ErrorInfo(kind='requirements', message=message) if failed else None))
+    changed = [f for f in result.files if f.action != 'unchanged']
+    for f in changed:
+        click.echo(f'{DOCS_VERBS[f.action][1 if check_only else 0]} {f.path}')
+    if failed:
+        click.echo(message)
+        raise SystemExit(1)
+    if not changed:
+        click.echo('Pages are current.')
 
 
 @cli.command('schema')

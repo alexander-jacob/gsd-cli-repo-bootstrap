@@ -30,6 +30,10 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Added
+
+- `gsd-cli docs` writes linked Markdown pages for every blueprint into `.gsd-cli/`: an index comparing the blueprints and one page per blueprint with a Mermaid diagram of the GSD workflow, showing which command starts which agent with which model and effort. `gsd-cli docs --check` fails when the committed pages no longer match the policy, the tracked defaults or the installed GSD, so CI can keep them current.
+
 ### Fixed
 
 - `RUNTIME BLUEPRINT --config` checks models and efforts against GSD 1.25 again. GSD 1.25 expects a project context where earlier releases took the project directory, so the resolver failed and every preview reported `incomplete` with no resolved values. Installations from before 1.25 still resolve as before.

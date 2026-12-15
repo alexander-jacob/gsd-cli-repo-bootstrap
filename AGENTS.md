@@ -10,6 +10,7 @@
 - `gsd_cli/sessions.py` reads session logs, resolves expectations through the non-mutating preview bridge, and retains historical compatibility mappings only for old records.
 - `gsd_cli/review_streams.py` finds headless reviewer sessions (Claude logs, the opencode database opened read-only) and follows them incrementally; `gsd_cli/reviews.py` finds live, not-cleaned-up and past `/gsd-review` runs and their reviewers' states. Neither imports Click or Textual.
 - `gsd_cli/tui.py` is the Textual review viewer behind `gsd-cli tui`; Textual is only in the `tui` extra and `cli.py` imports the module inside that command.
+- `gsd_cli/docs.py` plans and writes the `.gsd-cli/` blueprint pages and checks them for drift; `gsd_cli/docs_render.py` renders the Markdown and Mermaid, and `gsd_cli/gsd_structure.py` reads the installed GSD's capability registry (data in `gsd_cli/data/docs-registry.cjs` and `docs-workflow.json`). Pages carry an ownership marker; only marked files are overwritten or removed. None import Click.
 - `gsd_cli/models.py` defines the machine-readable envelopes, payloads and `FindingCode`; `gsd_cli/policy_model.py` models `gsd-cli.config.json` for its schema only. `gsd-cli schema NAME` prints schemas generated from them.
 - Tests use unittest, temporary projects, real temporary Git indexes and fabricated CLI/session logs. CI covers Python 3.10 and 3.11.
 - `examples/gsd-config-example.json` mirrors the complete starter policy. It is not an effective GSD config fragment.
@@ -25,8 +26,9 @@ Use Python 3.10+ on POSIX, with Click and Pydantic installed in a virtual enviro
 - `gsd-cli init`: migrate/seed complete policy and tracked defaults, preserving working config.
 - `gsd-cli status` and `gsd-cli sessions [claude|codex] [--pick [N]]`: strictly read-only; no capture, recovery or log writes.
 - `gsd-cli tui [--phase PHASE]`: strictly read-only viewer of live and past cross-AI reviews; needs the `tui` extra.
-- `gsd-cli policy [--json]`: validate the project policy; `--json` prints it. `gsd-cli schema [NAME]`: print JSON Schemas (`status`, `check`, `policy`, `preview`, `sessions`, `error`, `policy-file`).
-- `--json` (before the first `--`) on `status`, `check`, `policy`, `sessions` and `RUNTIME BLUEPRINT --config` prints one envelope document; it is read-only, requires `--config` for runtime launches and is exclusive with `--details`.
+- `gsd-cli docs [--check [--json]]`: write `.gsd-cli/` blueprint pages from policy, `.planning/config.default.json` and installed GSD (>= 1.25.0 per runtime); `--check` writes nothing and exits 1 on `drift` or `gsd_version_mismatch`.
+- `gsd-cli policy [--json]`: validate the project policy; `--json` prints it. `gsd-cli schema [NAME]`: print JSON Schemas (`status`, `check`, `policy`, `preview`, `sessions`, `docs`, `error`, `policy-file`).
+- `--json` (before the first `--`) on `status`, `check`, `policy`, `sessions`, `docs --check` and `RUNTIME BLUEPRINT --config` prints one envelope document; it is read-only, requires `--check` for `docs` and `--config` for runtime launches, and is exclusive with `--details`.
 
 ## Model Routing Invariants
 
