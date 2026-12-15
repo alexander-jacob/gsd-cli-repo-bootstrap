@@ -1368,7 +1368,7 @@ class MigrationTests(ConfigTests):
                         self.assertRaisesRegex(OSError, 'interrupt'):
                     config.initialize(self.root)
                 self.assertTrue(journal().exists())
-                self.assertEqual(config.initialize(self.root), [])
+                self.assertEqual(config.initialize(self.root), sorted(self.MOVES))
                 self.assertFalse(journal().exists())
                 self.assertEqual(self.tree(), expected)
 
@@ -1402,6 +1402,20 @@ class MigrationTests(ConfigTests):
         self.assertTrue(config.is_legacy(self.root))
         with self.assertRaises(config.ConfigError):
             config.require_current_layout(self.root)
+
+    def test_recover_all_reports_moves_of_replayed_migration(self):
+        self.legacy_project()
+        original = config.atomic_write
+
+        def interrupt(path, content, **kwargs):
+            if path != self.root / config.JOURNAL:
+                raise OSError('interrupted')
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=interrupt), \
+                self.assertRaisesRegex(OSError, 'interrupted'):
+            config.initialize(self.root)
+        self.assertEqual(config.recover_all(self.root), sorted(self.MOVES))
+        self.assertEqual(config.recover_all(self.root), [])
 
     def test_owned_agents_survive_migration(self):
         old = self.legacy_project(agents=True)

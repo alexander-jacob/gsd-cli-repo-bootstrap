@@ -153,6 +153,28 @@ class GsdCliTestCase(GsdCliFixture):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertNotIn("Moved", again.stdout)
 
+    def test_init_resuming_interrupted_migration_reports_moves(self):
+        from unittest import mock
+        from gsd_cli import config
+        self.make_legacy_project()
+        original = config.atomic_write
+        writes = []
+
+        def interrupt(path, content, **kwargs):
+            if path != self.project.resolve() / config.JOURNAL:
+                if writes:
+                    raise OSError("interrupted")
+                writes.append(path)
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, "atomic_write", side_effect=interrupt), self.assertRaises(OSError):
+            config.initialize(self.project.resolve())
+        self.assertTrue((self.project / config.JOURNAL).exists())
+        result = self.run_launcher("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Moved gsd-cli.config.json -> .gsd-cli/policy.json", result.stdout)
+        self.assertIn("Old paths now show as deleted in Git; commit them together with .gsd-cli/.", result.stdout)
+        self.assertFalse((self.project / "gsd-cli.config.json").exists())
+
     def test_tui_refuses_legacy_layout(self):
         if importlib.util.find_spec("textual") is None:
             self.skipTest("tui extra not installed")

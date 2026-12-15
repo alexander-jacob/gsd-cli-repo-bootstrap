@@ -502,13 +502,27 @@ def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool, layout
         validate_agent_ignores(root, agent_git(root), final_ignore, desired, current_ignore == final_ignore)
 
 
-def recover(root: Path, layout: Layout = CURRENT) -> None:
+def journal_moves(entries: dict) -> list[tuple[str, str]]:
+    """The 3.x (old, new) pairs a replayed journal moved: legacy deletions whose new path it created."""
+    moves = {LEGACY.policy: POLICY, LEGACY.default: DEFAULT, LEGACY.state: STATE}
+    moved = []
+    for name, (_, after) in entries.items():
+        if after is not None or not is_legacy_deletion(name):
+            continue
+        new = moves.get(name) or f'{CURRENT.docs}/{name.rsplit("/", 1)[1]}'
+        if new in entries and entries[new][0] is None:
+            moved.append((name, new))
+    return sorted(moved)
+
+
+def recover(root: Path, layout: Layout = CURRENT) -> list[tuple[str, str]]:
+    """Replay the journal at `layout`; returns the 3.x (old, new) pairs it moved."""
     # 3.x wrote versions 1 and 2 at its old journal location; the current
     # location only ever holds JOURNAL_VERSION.
     path = root / layout.journal
     safe_path(path)
     if not path.exists():
-        return
+        return []
     journal = read_json(path)
     files = journal.get('files')
     version = journal.get('version')
@@ -522,18 +536,22 @@ def recover(root: Path, layout: Layout = CURRENT) -> None:
         if not allowed and not (version >= 2 and is_agent_path(name)):
             raise ConfigError(f'Invalid recovery path: {name}')
         entries[name] = journal_images(name, entry, version)
+    moved = journal_moves(entries) if layout == CURRENT else []
     apply_transaction(root, entries, version, journal['untrack'], resuming=True, layout=layout)
+    return moved
 
 
-def recover_all(root: Path) -> None:
-    """Replay a journal left by gsd-cli 3.x, then one at the current location."""
+def recover_all(root: Path) -> list[tuple[str, str]]:
+    """Replay a journal left by gsd-cli 3.x, then one at the current location.
+
+    Returns the 3.x (old, new) pairs an interrupted migration's journal moved."""
     present = [(root / layout.journal).exists() or (root / layout.journal).is_symlink()
                for layout in (LEGACY, CURRENT)]
     if all(present):
         raise ConfigError(f'Two recovery journals: {LEGACY.journal} and {CURRENT.journal}; '
                           'inspect both before init')
     recover(root, LEGACY)
-    recover(root, CURRENT)
+    return recover(root, CURRENT)
 
 
 def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
@@ -1067,12 +1085,13 @@ def migration_entries(root: Path) -> tuple[dict[str, bytes | None], list[tuple[s
 
 
 def initialize(root: Path) -> list[tuple[str, str]]:
-    """Seed or migrate the project; returns the 3.x (old, new) paths moved."""
+    """Seed or migrate the project; returns the 3.x (old, new) paths moved, including those of a resumed migration."""
     if not (root / '.planning').is_dir():
         raise ConfigError('Initialize GSD first: .planning directory is missing')
     with locked(root, legacy=True):
-        recover_all(root)
+        resumed = recover_all(root)
         migration, moved = migration_entries(root)
+        moved = sorted({*resumed, *moved})
 
         def source(new: str, old: str) -> Path:
             return root / (new if (root / new).exists() else old)
