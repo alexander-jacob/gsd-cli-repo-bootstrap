@@ -382,5 +382,5 @@ def render_index(views: list[BlueprintView], versions: dict[str, str]) -> str:
         lines += ['', f'### {runtime} blueprints', '', *index_table([v for v in views if v.runtime == runtime]),
                   '', INDEX_NOTE]
     lines.append('')
-    lines += [f'Built from GSD {versions[runtime]} ({runtime})' for runtime in runtimes]
+    lines += [f'- Built from GSD {versions[runtime]} ({runtime})' for runtime in runtimes]
     return '\n'.join(lines) + '\n'

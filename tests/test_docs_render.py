@@ -132,6 +132,10 @@ class RenderPageTests(unittest.TestCase):
         self.assertRegex(index, r'\| agents off phase default\\\* \| \d+ \|')
         self.assertEqual(index.count('> [!NOTE]'), 2)
 
+    def test_index_version_lines_are_list_items(self):
+        index = render_index(self.all_views(), VERSIONS)
+        self.assertIn('\n- Built from GSD 1.25.0 (claude)\n- Built from GSD 1.25.0 (codex)\n', index)
+
     def test_index_matches_golden(self):
         index = render_index(self.all_views(), VERSIONS)
         self.assertEqual(index, render_index(self.all_views(), VERSIONS))
