@@ -68,7 +68,7 @@ python -m pip install -e '.[test,tui]'
 python -m pytest -n auto tests
 ```
 
-`gsd-cli tui [--phase PHASE]` follows cross-AI reviewers live during `/gsd-review` and reopens past runs of a phase. It is read-only and needs the `tui` extra: `pipx install 'gsd-workflow-cli[tui]'`.
+`gsd-cli tui [--phase PHASE]` follows cross-AI reviewers live during `/gsd-review` and reopens past runs of a phase. It is read-only and needs the `tui` extra: `pipx install '.[tui]'` from the checkout, or from a release wheel (gsd-cli is not on PyPI) `pipx install 'gsd-workflow-cli[tui] @ https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/download/vX.Y.Z/gsd_workflow_cli-X.Y.Z-py3-none-any.whl'`.
 In the reader, `l` switches a finished reviewer's tab between its report and its session log (Claude Code keeps logs for 30 days; OpenCode 1.x and 2.x sessions are read from its database; Codex reviews have none).
 
 `gsd-cli docs` writes linked Markdown pages for every blueprint into `.gsd-cli/`: an index comparing the blueprints and one page per blueprint with a Mermaid diagram of the GSD workflow. Commit them; `gsd-cli docs --check` fails when they no longer match the policy, the tracked defaults or the installed GSD, so CI can keep them current. [Blueprint pages](docs/blueprint-docs.md)

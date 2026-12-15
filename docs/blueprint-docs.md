@@ -88,7 +88,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pipx install gsd-workflow-cli
+      # gsd-cli is not on PyPI: install the wheel of a GitHub release. Pin the
+      # release your team uses.
+      - run: pipx install https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/download/v3.2.0/gsd_workflow_cli-3.2.0-py3-none-any.whl
       # One install per runtime the policy defines. Pin the version and keep it
       # in step with the GSD your team uses.
       - run: npx -y --package=@opengsd/gsd-core@1.25.0 -- gsd-core --claude --global
@@ -96,6 +98,6 @@ jobs:
       - run: gsd-cli docs --check
 ```
 
-Drop the install line for a runtime your policy does not define. The installed
+Drop the GSD install line for a runtime your policy does not define. The installed
 version is recorded in `~/.claude/gsd-core/VERSION` and
 `~/.codex/gsd-core/VERSION`.
