@@ -8,7 +8,7 @@ from .policy_model import PolicyFile
 
 SCHEMA_VERSION = 2
 ErrorKind = Literal['usage', 'config', 'policy', 'version', 'os', 'requirements', 'incomplete']
-JSON_COMMANDS = ('status', 'check', 'policy', 'sessions', 'preview')
+JSON_COMMANDS = ('status', 'check', 'policy', 'sessions', 'preview', 'docs')
 DataT = TypeVar('DataT')
 
 
@@ -216,9 +216,27 @@ class SessionsEnvelope(Envelope[SessionsData]):
     command: Literal['sessions'] = 'sessions'
 
 
+class DocsFile(Model):
+    path: str
+    action: Literal['create', 'update', 'remove', 'unchanged']
+
+
+class DocsData(Model):
+    project: str
+    files: list[DocsFile]
+    gsd_versions: dict[str, str]
+    recorded_gsd_versions: dict[str, str]
+    reason: Literal['ok', 'drift', 'gsd_version_mismatch']
+
+
+class DocsEnvelope(Envelope[DocsData]):
+    command: Literal['docs'] = 'docs'
+
+
 # Schema name -> envelope model; later tasks register their commands here.
 SCHEMAS: dict[str, type[BaseModel]] = {'error': ErrorEnvelope, 'status': StatusEnvelope, 'check': CheckEnvelope,
                                         'policy': PolicyEnvelope, 'preview': PreviewEnvelope, 'sessions': SessionsEnvelope,
+                                        'docs': DocsEnvelope,
                                         'policy-file': PolicyFile}
 
 

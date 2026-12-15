@@ -84,6 +84,13 @@ Path(os.environ['GSD_TEST_LOG']).write_text(json.dumps({
         result = self.run_launcher("init")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def initialize_docs(self):
+        from docs_fixtures import install_docs_gsd
+        for runtime in ('claude', 'codex'):
+            install_docs_gsd(self.home / f'.{runtime}')
+        result = self.run_launcher("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def policy(self):
         return json.loads((self.project / 'gsd-cli.config.json').read_text())
 
@@ -468,6 +475,29 @@ class GsdCliTestCase(GsdCliFixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn(str(selected), result.stdout)
         self.assertIn('1.18.0', result.stdout)
+
+    def test_docs_writes_then_check_passes(self):
+        self.initialize_docs()
+        first = self.run_launcher('docs')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn('created .gsd-cli/README.md', first.stdout)
+        result = self.run_launcher('docs', '--check')
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, 'Pages are current.'))
+        self.assertEqual(self.run_launcher('docs').stdout.strip(), 'Pages are current.')
+
+    def test_docs_check_reports_drift_and_version_mismatch(self):
+        from docs_fixtures import install_docs_gsd
+        self.initialize_docs()
+        result = self.run_launcher('docs', '--check')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('would create .gsd-cli/README.md', result.stdout)
+        self.assertIn('Pages are out of date; run gsd-cli docs and commit .gsd-cli/.', result.stdout)
+        self.assertEqual(self.run_launcher('docs').returncode, 0)
+        install_docs_gsd(self.home / '.claude', '1.26.0')
+        result = self.run_launcher('docs', '--check')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Pages were built from GSD 1.25.0 (claude), installed is 1.26.0; '
+                      'run gsd-cli docs and commit .gsd-cli/.', result.stdout)
 
     def test_old_project_policy_requires_explicit_version_field(self):
         self.initialize()
