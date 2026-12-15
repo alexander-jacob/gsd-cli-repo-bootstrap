@@ -11,7 +11,13 @@ const commands = require(path.join(lib, 'commands.cjs'));
 if (typeof loader.loadConfigResolved !== 'function' || typeof commands.cmdResolveExecution !== 'function') {
   throw Error('Installed GSD lacks the required configuration/execution query exports');
 }
-const context = loader.loadConfigResolved(process.cwd(), {persist: false});
+// GSD 1.25 takes a ProjectContext instead of a directory. Pin it to the
+// disposable project so it never walks up into a surrounding checkout.
+const contextModule = path.join(lib, 'project-context.cjs');
+const project = fs.existsSync(contextModule)
+  ? require(contextModule).resolveProjectContext(process.cwd(), {explicit: process.cwd()})
+  : process.cwd();
+const context = loader.loadConfigResolved(project, {persist: false});
 const names = new Set(request.agents);
 // Keep raw override names even if GSD filters unknown keys from loaded config.
 const addOverrides = c => {
@@ -31,7 +37,7 @@ for (const agent of [...names].sort()) {
   first = false;
   fs.writeSync(1, '{"agent":' + JSON.stringify(agent) + ',"result":');
   try {
-    commands.cmdResolveExecution(process.cwd(), agent, false, {host: request.runtime});
+    commands.cmdResolveExecution(project, agent, false, {host: request.runtime});
     fs.writeSync(1, '}');
   } catch (error) {
     fs.writeSync(1, 'null,"error":' + JSON.stringify(String(error.message || error)) + '}');

@@ -30,6 +30,10 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Fixed
+
+- `RUNTIME BLUEPRINT --config` checks models and efforts against GSD 1.25 again. GSD 1.25 expects a project context where earlier releases took the project directory, so the resolver failed and every preview reported `incomplete` with no resolved values. Installations from before 1.25 still resolve as before.
+
 ## [3.1.2](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/tag/v3.1.2) — 2026-12-14
 
 ### Fixed
