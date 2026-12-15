@@ -6,7 +6,7 @@ from pathlib import Path
 from docs_fixtures import install_docs_gsd
 from gsd_cli import policy, resolver
 from gsd_cli.docs import build_views
-from gsd_cli.docs_render import marker, page_name, parse_marker, render_page
+from gsd_cli.docs_render import marker, page_name, parse_marker, render_index, render_page
 from gsd_cli.gsd_structure import Step, read_structure
 
 GOLDEN = Path(__file__).parent / 'golden/docs'
@@ -47,6 +47,10 @@ class RenderPageTests(unittest.TestCase):
         views = build_views(self.policy, DEFAULTS, {'claude': structure, 'codex': structure},
                             {'claude': self.catalog, 'codex': self.catalog})
         return next(v for v in views if (v.runtime, v.name) == (runtime, name))
+
+    def all_views(self):
+        return build_views(self.policy, DEFAULTS, {'claude': self.structure, 'codex': self.structure},
+                           {'claude': self.catalog, 'codex': self.catalog})
 
     def view_with_model(self, runtime, name, agent, model):
         view = self.view(runtime, name)
@@ -117,6 +121,21 @@ class RenderPageTests(unittest.TestCase):
         self.assertEqual(page, render_page(self.view('claude', 'high'), ['high', 'medium', 'low'], VERSIONS))
         self.assertEqual(page, (GOLDEN / 'claude-high.md').read_text())
         self.assertNotIn(str(Path.home()), page)
+
+    def test_index_links_every_blueprint_page(self):
+        index = render_index(self.all_views(), VERSIONS)
+        for runtime, name in (('claude', 'high'), ('codex', 'high')):
+            self.assertIn(f'[`{name}`]({runtime}-{name}.md)', index)
+
+    def test_index_counts_and_note(self):
+        index = render_index(self.all_views(), VERSIONS)
+        self.assertRegex(index, r'\| agents off phase default\\\* \| \d+ \|')
+        self.assertEqual(index.count('> [!NOTE]'), 2)
+
+    def test_index_matches_golden(self):
+        index = render_index(self.all_views(), VERSIONS)
+        self.assertEqual(index, render_index(self.all_views(), VERSIONS))
+        self.assertEqual(index, (GOLDEN / 'README.md').read_text())
 
 
 if __name__ == '__main__':
