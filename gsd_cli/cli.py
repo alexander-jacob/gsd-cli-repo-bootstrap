@@ -118,6 +118,8 @@ def docs_failure_message(result: docs.DocsResult) -> str:
     clauses = [f'Pages were built from GSD {result.recorded[rt]} ({rt}), installed is {result.versions[rt]}'
                for rt in RUNTIMES
                if rt in result.recorded and rt in result.versions and result.recorded[rt] != result.versions[rt]]
+    if not clauses:
+        return 'Pages were generated with a different GSD version; run gsd-cli docs and commit .gsd-cli/.'
     return '; '.join(clauses) + '; run gsd-cli docs and commit .gsd-cli/.'
 
 

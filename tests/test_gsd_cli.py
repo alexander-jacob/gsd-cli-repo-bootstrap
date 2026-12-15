@@ -499,6 +499,23 @@ class GsdCliTestCase(GsdCliFixture):
         self.assertIn('Pages were built from GSD 1.25.0 (claude), installed is 1.26.0; '
                       'run gsd-cli docs and commit .gsd-cli/.', result.stdout)
 
+    def test_docs_check_names_a_non_first_disagreeing_marker(self):
+        self.initialize_docs()
+        self.assertEqual(self.run_launcher('docs').returncode, 0)
+        page = self.project / '.gsd-cli/codex-low.md'
+        page.write_text(page.read_text().replace('claude=1.25.0', 'claude=1.24.0', 1))
+        result = self.run_launcher('docs', '--check')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Pages were built from GSD 1.24.0 (claude), installed is 1.25.0; '
+                      'run gsd-cli docs and commit .gsd-cli/.', result.stdout)
+
+    def test_docs_mismatch_message_without_clause_falls_back(self):
+        from gsd_cli.cli import docs_failure_message
+        from gsd_cli.docs import DocsResult
+        result = DocsResult((), {'claude': '1.25.0'}, 'gsd_version_mismatch', {})
+        self.assertEqual(docs_failure_message(result), 'Pages were generated with a different GSD version; '
+                                                       'run gsd-cli docs and commit .gsd-cli/.')
+
     def test_old_project_policy_requires_explicit_version_field(self):
         self.initialize()
         p = self.policy()

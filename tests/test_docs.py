@@ -186,7 +186,8 @@ class DocsFilesTests(fixtures.GsdCliFixture):
         page = self.docs() / 'codex-low.md'
         page.write_text(page.read_text().replace('claude=1.25.0', 'claude=1.24.0', 1))
         r = check(self.project)
-        self.assertEqual((r.reason, r.recorded), ('gsd_version_mismatch', {'claude': '1.25.0', 'codex': '1.25.0'}))
+        # The first disagreeing marker is recorded, not the agreeing README.
+        self.assertEqual((r.reason, r.recorded), ('gsd_version_mismatch', {'claude': '1.24.0', 'codex': '1.25.0'}))
 
     def test_codex_home_selects_the_installation(self):
         install_docs_gsd(self.root / 'elsewhere', version='1.27.0')
