@@ -163,3 +163,13 @@ class ResolverTests(unittest.TestCase):
         self.assertFalse(self.inspect(data={'multiRepo': True})['complete'])
         self.env['GSD_WORKSTREAM'] = '../elsewhere'
         self.assertFalse(self.inspect()['complete'])
+
+    def test_installation_before_project_context_takes_the_project_directory(self):
+        # GSD releases before 1.25 have no project-context.cjs and take a path.
+        shutil.rmtree(self.project / '.codex')
+        install_resolver(self.project / '.codex', 'legacy-model', legacy=True)
+        before = self.snapshot()
+        result = self.inspect()
+        self.assertTrue(result['complete'], result['diagnostics'])
+        self.assertEqual(result['agents']['gsd-planner']['model'], 'legacy-model')
+        self.assertEqual(self.snapshot(), before)
