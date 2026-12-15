@@ -48,10 +48,14 @@ def cli():
 def init_command():
     """Seed project policy and migrate persistent GSD defaults."""
     root = config.discover(allow_bare=True)
-    config.initialize(root)
+    moved = config.initialize(root)
     click.echo(f'Initialized {root}. Existing project policy and working config are preserved.\n'
                'Review the runtime blueprints in .gsd-cli/policy.json before the first launch.\n'
                'Review and commit .gsd-cli/, .gitignore, and the config.json index removal (if previously tracked).')
+    for old, new in moved:
+        click.echo(f'Moved {old} -> {new}')
+    if moved:
+        click.echo('Old paths now show as deleted in Git; commit them together with .gsd-cli/.')
 
 
 @cli.command('status')

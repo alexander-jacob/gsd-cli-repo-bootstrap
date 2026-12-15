@@ -139,6 +139,20 @@ class GsdCliTestCase(GsdCliFixture):
                     self.assertFalse(envelope['ok'])
                     self.assertEqual(envelope['error']['kind'], 'config')
 
+    def test_init_migrates_legacy_project_and_status_then_succeeds(self):
+        self.make_legacy_project()
+        result = self.run_launcher("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Moved gsd-cli.config.json -> .gsd-cli/policy.json", result.stdout)
+        self.assertIn("Moved .planning/config.default.json -> .gsd-cli/config.default.json", result.stdout)
+        self.assertIn("Old paths now show as deleted in Git; commit them together with .gsd-cli/.", result.stdout)
+        self.assertFalse((self.project / "gsd-cli.config.json").exists())
+        status = self.run_launcher("status")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        again = self.run_launcher("init")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("Moved", again.stdout)
+
     def test_tui_refuses_legacy_layout(self):
         if importlib.util.find_spec("textual") is None:
             self.skipTest("tui extra not installed")

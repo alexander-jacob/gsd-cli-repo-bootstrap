@@ -11,7 +11,7 @@ import os
 import stat
 import subprocess
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +51,24 @@ def targets(layout: Layout) -> tuple[str, ...]:
 
 
 TARGETS = targets(CURRENT)
+LEGACY_JSON = (LEGACY.policy, LEGACY.default, LEGACY.state)
+
+
+def is_page_path(name: str) -> bool:
+    """`.gsd-cli/<n>.md` (3.x page location) or `.gsd-cli/docs/<n>.md`."""
+    directory, _, rest = name.rpartition('/')
+    return (directory in (LEGACY.docs, CURRENT.docs) and rest.endswith('.md')
+            and len(rest) > 3 and not rest.startswith('.'))
+
+
+def is_legacy_deletion(name: str) -> bool:
+    """Paths a version 3 transaction may delete: 3.x JSON files and 3.x page locations."""
+    return name in LEGACY_JSON or (is_page_path(name) and name.count('/') == 1)
+
+
+def is_v3_target(name: str) -> bool:
+    """Non-agent paths a version 3 journal may name: current targets plus migration moves."""
+    return name in TARGETS or name in LEGACY_JSON or is_page_path(name)
 
 
 class ConfigError(ValueError):
@@ -236,10 +254,9 @@ def ensure_home(root: Path) -> None:
 
 
 @contextmanager
-def locked(root: Path):
-    ensure_home(root)
-    safe_path(root / LOCK)
-    with (root / LOCK).open('a') as handle:
+def flocked(path: Path):
+    safe_path(path)
+    with path.open('a') as handle:
         os.fchmod(handle.fileno(), 0o600)
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -249,6 +266,25 @@ def locked(root: Path):
             yield
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+@contextmanager
+def locked(root: Path, *, legacy: bool = False):
+    """Hold the project lock; legacy (init only) first also takes the 3.x lock.
+
+    Lock order is always the 3.x lock, then the current one. The 3.x lock is
+    taken only when .planning/ exists (it is never created here) and before
+    .gsd-cli/ is created, so a running 3.x process blocks init without changes.
+    The 3.x lock file is removed again while still held.
+    """
+    with ExitStack() as stack:
+        if legacy and (root / '.planning').is_dir():
+            path = root / LEGACY.lock
+            stack.enter_context(flocked(path))
+            stack.callback(lambda: path.unlink(missing_ok=True))
+        ensure_home(root)
+        stack.enter_context(flocked(root / LOCK))
+        yield
 
 
 def json_equal(left, right) -> bool:
@@ -400,7 +436,8 @@ def journal_images(name: str, entry: dict, version: int) -> tuple[bytes | None, 
     images = []
     for field in ('before', 'after'):
         value = entry[field]
-        if value is None and (field == 'before' or is_agent_path(name)):
+        if value is None and (field == 'before' or is_agent_path(name)
+                              or (version == JOURNAL_VERSION and is_legacy_deletion(name))):
             images.append(None)
         elif isinstance(value, str):
             try:
@@ -415,8 +452,13 @@ def journal_images(name: str, entry: dict, version: int) -> tuple[bytes | None, 
 def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool, layout: Layout = CURRENT) -> None:
     agent_paths = {name for name in entries if is_agent_path(name)}
     if layout.state in entries:
+        images = list(entries[layout.state])
+        if images[0] is None and layout == CURRENT and LEGACY.state in entries:
+            # Migration moves the 3.x state: its preimage holds the previous
+            # ownership. The deletion itself is no ownership transition.
+            images[0] = entries[LEGACY.state][0]
         maps = []
-        for image in entries[layout.state]:
+        for image in images:
             try:
                 state = validate_state(json.loads(image, parse_constant=reject_constant)) if image is not None else {}
             except ValueError as exc:
@@ -474,10 +516,10 @@ def recover(root: Path, layout: Layout = CURRENT) -> None:
     if (type(version) is not int or version not in accepted or not isinstance(files, dict)
             or not files or type(journal.get('untrack')) is not bool):
         raise ConfigError(f'Invalid recovery journal; inspect {layout.journal}')
-    allowed = targets(layout)
     entries = {}
     for name, entry in files.items():
-        if name not in allowed and not (version >= 2 and is_agent_path(name)):
+        allowed = is_v3_target(name) if layout == CURRENT else name in targets(layout)
+        if not allowed and not (version >= 2 and is_agent_path(name)):
             raise ConfigError(f'Invalid recovery path: {name}')
         entries[name] = journal_images(name, entry, version)
     apply_transaction(root, entries, version, journal['untrack'], resuming=True, layout=layout)
@@ -557,6 +599,11 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
             safe_path(root / '.planning')
             (root / '.planning').mkdir()
             fsync_directory(root)
+        elif name.startswith(CURRENT.docs + '/') and not (root / CURRENT.docs).exists():
+            # Migrated pages: .gsd-cli/ itself exists under the lock.
+            safe_path(root / CURRENT.docs)
+            (root / CURRENT.docs).mkdir()
+            fsync_directory((root / CURRENT.docs).parent)
         atomic_write(root / name, after, before=before, check=check_agent_target if name in agents else None)
     if untrack and git_tracked(root):
         check_staged(root)
@@ -570,6 +617,8 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
         parents = {(root / name).parent for name in entries}
         if agents:
             parents.update((root, root / '.claude'))
+        if any(name.startswith(CURRENT.docs + '/') for name in entries):
+            parents.add(root / '.gsd-cli')
         for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
             if parent.is_dir():
                 fsync_directory(parent)
@@ -585,7 +634,7 @@ def transaction(root: Path, contents: dict, untrack=False, *, check_inputs=None)
             if isinstance(content, tuple):
                 entries[name] = content
                 continue
-        elif name not in TARGETS or content is None:
+        elif not is_v3_target(name) or (content is None and not is_legacy_deletion(name)):
             raise ConfigError(f'Invalid transaction path or deletion: {name}')
         after = content.encode('utf-8', errors='surrogateescape') if isinstance(content, str) else content
         before = read_bytes(root / name)
@@ -969,22 +1018,50 @@ def validate_ignores(root: Path, candidate: str) -> None:
                               'Allow .gsd-cli/ inputs and ignore .gsd-cli/local/ before init')
 
 
-def initialize(root: Path) -> None:
+def migration_entries(root: Path) -> tuple[dict[str, bytes | None], list[tuple[str, str]]]:
+    """Transaction contents moving the 3.x layout, and the sorted (old, new) pairs moved.
+
+    Old paths are deleted. A page's new path receives its old bytes; init
+    rewrites policy, defaults and state itself. Checks every pair first.
+    """
+    contents, moved = {}, []
+    for old, new in sorted(legacy_files(root).items()):
+        content = read_bytes(root / old)
+        existing = read_bytes(root / new)
+        if existing is not None and existing != content:
+            raise ConfigError(f'{old} and {new} both exist and differ; keep one and rerun init')
+        contents[old] = None
+        if existing is None:
+            moved.append((old, new))
+            if is_page_path(new):
+                contents[new] = content
+    return contents, moved
+
+
+def initialize(root: Path) -> list[tuple[str, str]]:
+    """Seed or migrate the project; returns the 3.x (old, new) paths moved."""
     if not (root / '.planning').is_dir():
         raise ConfigError('Initialize GSD first: .planning directory is missing')
-    with locked(root):
+    with locked(root, legacy=True):
         recover_all(root)
+        migration, moved = migration_entries(root)
+
+        def source(new: str, old: str) -> Path:
+            return root / (new if (root / new).exists() else old)
+
         if git_tracked(root):
             check_staged(root)
         working = read_json(root / WORKING) if (root / WORKING).exists() else {}
-        policy = read_json(root / POLICY) if (root / POLICY).exists() else load_default()
+        policy_path = source(POLICY, LEGACY.policy)
+        policy = read_json(policy_path) if policy_path.exists() else load_default()
         validate(policy)
-        existing_state = load_state(root)
+        existing_state = load_state(root) if (root / STATE).exists() else load_state(root, LEGACY)
         paths = ({tuple(path) for path in existing_state['managed']} if existing_state is not None
                  else initial_paths(root, policy))
         provisional = []
-        if (root / DEFAULT).exists():
-            default = read_json(root / DEFAULT)
+        default_path = source(DEFAULT, LEGACY.default)
+        if default_path.exists():
+            default = read_json(default_path)
             reject_owned(default, paths | set(TRANSIENT))
             if existing_state is None and working and not json_equal(project(working, paths | set(TRANSIENT)), default):
                 raise ConfigError('Existing config.default.json differs; reconcile before init')
@@ -1001,5 +1078,7 @@ def initialize(root: Path) -> None:
             state['provisional'] = provisional
         ignores = ignore_text(root)
         validate_ignores(root, ignores)
-        contents = {POLICY: serialize(policy), DEFAULT: serialize(default), STATE: serialize(state), '.gitignore': ignores}
+        contents = {**migration, POLICY: serialize(policy), DEFAULT: serialize(default),
+                    STATE: serialize(state), '.gitignore': ignores}
         transaction(root, contents, untrack=git_tracked(root))
+    return moved
