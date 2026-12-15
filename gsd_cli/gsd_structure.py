@@ -48,8 +48,11 @@ def run_registry_bridge(installation: Path) -> dict:
         raise FileNotFoundError('Node is unavailable')
     bridge = files('gsd_cli').joinpath('data/docs-registry.cjs').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='gsd-cli-docs-') as temp:
-        completed = subprocess.run([node, '-e', bridge], input=json.dumps({'installation': str(installation)}),
-                                   cwd=temp, text=True, capture_output=True, timeout=QUERY_TIMEOUT)
+        try:
+            completed = subprocess.run([node, '-e', bridge], input=json.dumps({'installation': str(installation)}),
+                                       cwd=temp, text=True, capture_output=True, timeout=QUERY_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise ConfigError(f'GSD registry reader timed out after {QUERY_TIMEOUT} seconds') from exc
     stderr = completed.stderr.strip().splitlines()
 
     def fail(message):
@@ -58,7 +61,9 @@ def run_registry_bridge(installation: Path) -> dict:
         return error
 
     if completed.returncode:
-        raise fail(f'GSD registry reader exited {completed.returncode}')
+        last = next((line.strip() for line in reversed(stderr) if line.strip()), None)
+        detail = f': {last}' if last else ''
+        raise fail(f'GSD registry reader exited {completed.returncode}{detail}')
     if len(completed.stdout) > OUTPUT_LIMIT:
         raise fail('GSD registry output exceeds the limit')
     try:

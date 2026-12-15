@@ -2,13 +2,47 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from docs_fixtures import install_docs_gsd
-from gsd_cli.gsd_structure import read_structure
+from gsd_cli import gsd_structure
+from gsd_cli.config import ConfigError
+from gsd_cli.gsd_structure import read_structure, run_registry_bridge
 from gsd_cli.versions import VersionError
 
 
 def snapshot(root):
     return {str(p): (p.read_bytes(), p.stat().st_mtime_ns) for p in Path(root).rglob('*') if p.is_file()}
+
+
+class RegistryBridgeErrorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def fake_node(self, body):
+        node = self.root / 'node'
+        node.write_text('#!/bin/sh\n' + body + '\n')
+        node.chmod(0o755)
+        patcher = mock.patch.object(gsd_structure.shutil, 'which', return_value=str(node))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_hanging_reader_is_a_config_error(self):
+        self.fake_node('exec sleep 30')
+        with mock.patch.object(gsd_structure, 'QUERY_TIMEOUT', 0.5):
+            with self.assertRaisesRegex(ConfigError, r'^GSD registry reader timed out after 0\.5 seconds$'):
+                run_registry_bridge(self.root)
+
+    def test_failing_reader_names_its_last_stderr_line(self):
+        self.fake_node('echo first >&2; echo "Error: registry broke" >&2; echo >&2; exit 1')
+        with self.assertRaisesRegex(ConfigError, r'^GSD registry reader exited 1: Error: registry broke$'):
+            run_registry_bridge(self.root)
+
+    def test_failing_reader_without_stderr_names_the_exit_code(self):
+        self.fake_node('exit 3')
+        with self.assertRaisesRegex(ConfigError, r'^GSD registry reader exited 3$'):
+            run_registry_bridge(self.root)
 
 
 @unittest.skipUnless(shutil.which('node'), 'Node is needed for the registry bridge')
