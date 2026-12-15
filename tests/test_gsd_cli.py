@@ -103,6 +103,48 @@ Path(os.environ['GSD_TEST_LOG']).write_text(json.dumps({
 
 
 class GsdCliTestCase(GsdCliFixture):
+    def make_legacy_project(self):
+        result = self.run_launcher("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for new, old in ((".gsd-cli/policy.json", "gsd-cli.config.json"),
+                         (".gsd-cli/config.default.json", ".planning/config.default.json"),
+                         (".gsd-cli/local/sync.json", ".planning/.gsd-cli-sync.json")):
+            (self.project / new).rename(self.project / old)
+        for lock in self.project.rglob("gsd-cli.lock"):
+            lock.unlink()
+        import shutil
+        shutil.rmtree(self.project / ".gsd-cli")
+
+    def assert_refused(self, args, **kwargs):
+        before = self.snapshot()
+        dirs = sorted(str(p.relative_to(self.project)) for p in self.project.rglob("*") if p.is_dir())
+        result = self.run_launcher(*args, **kwargs)
+        self.assertNotEqual(result.returncode, 0, args)
+        self.assertIn("run 'gsd-cli init'", result.stdout + result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(sorted(str(p.relative_to(self.project)) for p in self.project.rglob("*") if p.is_dir()), dirs)
+        self.assertEqual(list(self.project.rglob("*.lock")), [])
+        return result
+
+    def test_every_non_init_command_refuses_legacy_layout_without_writes(self):
+        self.make_legacy_project()
+        for args in (['status'], ['status', '--json'], ['check'], ['policy'], ['policy', '--json'],
+                     ['sessions'], ['sessions', '--json'], ['docs'], ['docs', '--check', '--json'],
+                     ['claude', 'medium', '--config'], ['codex', 'medium', '--config', '--json'],
+                     ['claude', 'medium'], ['codex', 'medium']):
+            with self.subTest(args=args):
+                result = self.assert_refused(args)
+                if '--json' in args:
+                    envelope = json.loads(result.stdout)
+                    self.assertFalse(envelope['ok'])
+                    self.assertEqual(envelope['error']['kind'], 'config')
+
+    def test_tui_refuses_legacy_layout(self):
+        if importlib.util.find_spec("textual") is None:
+            self.skipTest("tui extra not installed")
+        self.make_legacy_project()
+        self.assert_refused(['tui'])
+
     def test_tui_without_textual_explains_extra(self):
         blocked = self.root / "blocked"
         (blocked / "textual").mkdir(parents=True)

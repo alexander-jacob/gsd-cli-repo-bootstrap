@@ -1019,3 +1019,58 @@ class LayoutTests(ConfigTests):
         with config.preview_lock(self.root):
             pass
         self.assertFalse((self.root / '.gsd-cli').exists())
+
+
+class LegacyDetectionTests(ConfigTests):
+    OLD = ('gsd-cli.config.json', '.planning/config.default.json', '.planning/.gsd-cli-sync.json',
+           '.planning/.gsd-cli-journal.json', '.gsd-cli/README.md')
+
+    def write_old(self, name):
+        from gsd_cli import docs_render
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name.endswith('.md'):
+            path.write_text(docs_render.marker({'claude': '1.25.0'}) + '\n# page\n')
+        else:
+            path.write_text('{}\n')
+
+    def make_legacy(self):
+        for name in self.OLD:
+            self.write_old(name)
+
+    def test_each_old_file_alone_marks_project_legacy(self):
+        for name in self.OLD:
+            with self.subTest(name=name):
+                self.write_old(name)
+                self.assertTrue(config.is_legacy(self.root))
+                (self.root / name).unlink()
+                self.assertFalse(config.is_legacy(self.root))
+
+    def test_old_lock_alone_is_not_legacy(self):
+        (self.root / '.planning/.gsd-cli.lock').touch()
+        self.assertFalse(config.is_legacy(self.root))
+
+    def test_unmarked_top_level_markdown_is_not_legacy(self):
+        (self.root / '.gsd-cli').mkdir()
+        (self.root / '.gsd-cli/NOTES.md').write_text('mine\n')
+        self.assertFalse(config.is_legacy(self.root))
+
+    def test_files_map_old_to_new(self):
+        self.make_legacy()
+        self.assertEqual(config.legacy_files(self.root), {
+            'gsd-cli.config.json': '.gsd-cli/policy.json',
+            '.planning/config.default.json': '.gsd-cli/config.default.json',
+            '.planning/.gsd-cli-sync.json': '.gsd-cli/local/sync.json',
+            '.gsd-cli/README.md': '.gsd-cli/docs/README.md'})
+
+    def test_require_current_layout_raises(self):
+        self.write_old('gsd-cli.config.json')
+        with self.assertRaisesRegex(config.ConfigError, "run 'gsd-cli init'"):
+            config.require_current_layout(self.root)
+
+    def test_discover_finds_legacy_project_from_subdirectory(self):
+        self.working.unlink()
+        self.write_old('gsd-cli.config.json')
+        sub = self.root / 'src/pkg'
+        sub.mkdir(parents=True)
+        self.assertEqual(config.discover(sub), self.root.resolve())

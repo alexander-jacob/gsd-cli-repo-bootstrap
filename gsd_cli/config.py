@@ -54,6 +54,49 @@ class CatalogError(ConfigError):
     """The selected installation cannot supply a usable blueprint catalog."""
 
 
+LEGACY_MESSAGE = ("This project uses the gsd-cli 3.x layout; run 'gsd-cli init' "
+                  "to move gsd-cli files into .gsd-cli/")
+
+
+def legacy_pages(root: Path) -> list[str]:
+    """`.gsd-cli/<name>.md` regular files carrying the docs marker (the 3.x page location)."""
+    from .docs_render import parse_marker
+    directory = root / LEGACY.docs
+    if not directory.is_dir() or directory.is_symlink():
+        return []
+    pages = []
+    for path in sorted(directory.glob('*.md')):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            content = read_bytes(path)
+        except (ConfigError, OSError):
+            continue
+        if content is not None and parse_marker(content.decode('utf-8', errors='surrogateescape')) is not None:
+            pages.append(f'{LEGACY.docs}/{path.name}')
+    return pages
+
+
+def legacy_files(root: Path) -> dict[str, str]:
+    """Existing 3.x path -> new path; the journal and lock are handled separately."""
+    moves = {old: new for old, new in ((LEGACY.policy, CURRENT.policy), (LEGACY.default, CURRENT.default),
+                                       (LEGACY.state, CURRENT.state))
+             if (root / old).exists() or (root / old).is_symlink()}
+    for page in legacy_pages(root):
+        moves[page] = f'{CURRENT.docs}/{page.rsplit("/", 1)[1]}'
+    return moves
+
+
+def is_legacy(root: Path) -> bool:
+    journal = root / LEGACY.journal
+    return bool(legacy_files(root)) or journal.exists() or journal.is_symlink()
+
+
+def require_current_layout(root: Path) -> None:
+    if is_legacy(root):
+        raise ConfigError(LEGACY_MESSAGE)
+
+
 def discover(start: Path | None = None, allow_bare: bool = False) -> Path:
     """Find the nearest project root; allow_bare (init only) also accepts a config-less .planning/."""
     start = (start or Path.cwd()).resolve()
@@ -65,7 +108,7 @@ def discover(start: Path | None = None, allow_bare: bool = False) -> Path:
         stop = Path(toplevel.stdout.strip()).resolve() if toplevel.returncode == 0 else None
         home = Path.home().resolve()
     for root in roots:
-        if any((root / name).exists() for name in (WORKING, DEFAULT, POLICY)):
+        if any((root / name).exists() for name in (WORKING, DEFAULT, POLICY, LEGACY.default, LEGACY.policy)):
             return root
         if bare and root != home and (root / '.planning').is_dir():
             return root
