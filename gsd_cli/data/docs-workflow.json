@@ -1,0 +1,48 @@
+{
+  "gsd": "1.25.0",
+  "fallbacks": {
+    "workflow.plan_check": true,
+    "workflow.verifier": true,
+    "workflow.discuss_mode": "discuss"
+  },
+  "commands": [
+    {
+      "command": "discuss-phase",
+      "produces": "CONTEXT.md",
+      "core": [
+        {"agent": "gsd-assumptions-analyzer", "note": "assumptions mode", "when": "workflow.discuss_mode=assumptions"},
+        {"agent": "gsd-advisor-researcher", "note": "advisor mode, when USER-PROFILE.md exists"}
+      ]
+    },
+    {
+      "command": "plan-phase",
+      "produces": "PLAN.md",
+      "core": [
+        {"agent": "gsd-planner", "after": "steps:plan:pre"},
+        {"agent": "gsd-plan-checker", "note": "revise, max 3", "when": "workflow.plan_check"}
+      ]
+    },
+    {
+      "command": "execute-phase",
+      "produces": "SUMMARY.md",
+      "core": [
+        {"agent": "gsd-codebase-mapper", "note": "drift gate"},
+        {"agent": "gsd-executor", "note": "per plan, in waves"},
+        {"agent": "gsd-verifier", "note": "phase goal", "after": "steps:execute:post", "when": "workflow.verifier"}
+      ]
+    },
+    {
+      "command": "verify-work",
+      "produces": "UAT.md",
+      "core": [
+        {"agent": "gsd-planner", "note": "gap plans", "after": "steps:verify:pre"},
+        {"agent": "gsd-plan-checker", "note": "gap plans"}
+      ]
+    },
+    {
+      "command": "ship",
+      "produces": null,
+      "core": []
+    }
+  ]
+}
