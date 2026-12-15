@@ -1,4 +1,5 @@
 """Synchronization and migration exercise real temporary files and Git indexes."""
+import base64
 import copy
 import fcntl
 import hashlib
@@ -637,13 +638,14 @@ class ConfigTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('add', config.WORKING)
         self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
-        config.ensure_home(self.root)
-        self.default.write_bytes(b'{}\r\n')
-        journal = self.root / config.JOURNAL
+        # Version 1 journals were written only by 3.x, at its old locations.
+        default = self.root / config.LEGACY.default
+        default.write_bytes(b'{}\r\n')
+        journal = self.root / config.LEGACY.journal
         self.put(journal, {'version': 1, 'untrack': True, 'files': {
-            config.DEFAULT: {'before': '{}\n', 'after': '{"new": true}\n'}}})
-        config.recover(self.root)
-        self.assertEqual(self.get(self.default), {'new': True})
+            config.LEGACY.default: {'before': '{}\n', 'after': '{"new": true}\n'}}})
+        config.recover_all(self.root)
+        self.assertEqual(self.get(default), {'new': True})
         self.assertFalse(journal.exists())
         self.assertTrue(self.working.exists())
         self.assertEqual(self.git('ls-files', config.WORKING), '')
@@ -1074,3 +1076,144 @@ class LegacyDetectionTests(ConfigTests):
         sub = self.root / 'src/pkg'
         sub.mkdir(parents=True)
         self.assertEqual(config.discover(sub), self.root.resolve())
+
+
+class LegacyRecoveryTests(ConfigTests):
+    """A journal left by gsd-cli 3.x is replayed at its old paths before init."""
+
+    MOVES = {config.POLICY: config.LEGACY.policy, config.DEFAULT: config.LEGACY.default,
+             config.STATE: config.LEGACY.state}
+
+    def interrupt_sync(self):
+        self.init()
+        self.sync()
+        w = self.get(self.working)
+        w['new'] = 42
+        self.put(self.working, w)
+        original = config.atomic_write
+        applied = []
+        def interrupt(path, content, **kwargs):
+            if path != self.root / config.JOURNAL:
+                if applied:
+                    raise OSError('interrupt after first target')
+                applied.append(path)
+            return original(path, content, **kwargs)
+        with mock.patch.object(config, 'atomic_write', side_effect=interrupt), self.assertRaises(OSError):
+            self.sync('codex', 'high')
+        self.assertEqual(len(applied), 1)
+
+    def to_legacy(self, version=2):
+        """Rewrite the interrupted transaction as 3.x left it: old paths, old journal."""
+        journal = self.get(self.root / config.JOURNAL)
+        files = {}
+        for name, entry in journal['files'].items():
+            if version == 1:
+                entry = {key: None if image is None else base64.b64decode(image).decode()
+                         for key, image in entry.items()}
+            files[self.MOVES.get(name, name)] = entry
+        for new, old in self.MOVES.items():
+            if (self.root / new).exists():
+                os.replace(self.root / new, self.root / old)
+        shutil.rmtree(self.root / '.gsd-cli')
+        legacy = self.root / config.LEGACY.journal
+        self.put(legacy, {'version': version, 'files': files, 'untrack': journal['untrack']})
+        return files
+
+    def assert_replayed(self, files, version=2):
+        for name, entry in files.items():
+            after = entry['after']
+            expected = None if after is None else after.encode() if version == 1 else base64.b64decode(after)
+            self.assertEqual(config.read_bytes(self.root / name), expected, name)
+        self.assertFalse((self.root / config.LEGACY.journal).exists())
+        self.assertFalse((self.root / '.gsd-cli').exists())
+
+    def test_legacy_v2_journal_is_replayed_with_legacy_paths_then_removed(self):
+        self.interrupt_sync()
+        files = self.to_legacy()
+        self.assertTrue(set(files) & {config.LEGACY.default, config.LEGACY.state})
+        config.recover_all(self.root)
+        self.assert_replayed(files)
+        self.assertEqual(self.get(self.root / config.LEGACY.default)['new'], 42)
+
+    def test_legacy_v1_journal_is_replayed_with_legacy_paths_then_removed(self):
+        self.interrupt_sync()
+        files = self.to_legacy(version=1)
+        config.recover_all(self.root)
+        self.assert_replayed(files, version=1)
+
+    def test_legacy_agent_journal_recovers_owned_agents(self):
+        self.interrupt_agent_removal()
+        files = self.to_legacy()
+        self.assertIn(self.retired, files)
+        config.recover_all(self.root)
+        self.assert_replayed(files)
+        self.assertFalse((self.root / self.retired).exists())
+        owned = self.get(self.root / config.LEGACY.state)['claude_agents']
+        self.assertNotIn(self.retired, owned)
+        self.assertEqual(owned[self.remaining], hashlib.sha256((self.root / self.remaining).read_bytes()).hexdigest())
+
+    def test_legacy_v1_journal_rejects_agent_paths(self):
+        self.interrupt_agent_removal()
+        self.to_legacy()
+        legacy = self.root / config.LEGACY.journal
+        journal = self.get(legacy)
+        journal['version'] = 1
+        journal['files'] = {name: entry for name, entry in journal['files'].items() if config.is_agent_path(name)}
+        self.put(legacy, journal)
+        before = self.file_snapshot()
+        with self.assertRaisesRegex(config.ConfigError, 'Invalid recovery path'):
+            config.recover_all(self.root)
+        self.assertEqual(self.file_snapshot(), before)
+
+    def test_both_journals_present_refuses_without_changes(self):
+        self.interrupt_sync()
+        current = self.get(self.root / config.JOURNAL)
+        legacy = self.root / config.LEGACY.journal
+        self.put(legacy, {**current, 'version': 2})
+        before = self.file_snapshot()
+        with self.assertRaisesRegex(config.ConfigError, 'Two recovery journals: .planning/.gsd-cli-journal.json '
+                                    'and .gsd-cli/local/journal.json; inspect both before init'):
+            config.recover_all(self.root)
+        self.assertEqual(self.file_snapshot(), before)
+        with self.assertRaisesRegex(config.ConfigError, 'Two recovery journals'):
+            config.initialize(self.root)
+        self.assertTrue(legacy.exists() and (self.root / config.JOURNAL).exists())
+
+    def test_current_location_rejects_v1_and_v2(self):
+        self.interrupt_sync()
+        path = self.root / config.JOURNAL
+        journal = self.get(path)
+        self.assertEqual(journal['version'], config.JOURNAL_VERSION)
+        for version in (1, 2):
+            with self.subTest(version=version):
+                self.put(path, {**journal, 'version': version})
+                before = self.file_snapshot()
+                with self.assertRaisesRegex(config.ConfigError,
+                                            'Invalid recovery journal; inspect .gsd-cli/local/journal.json'):
+                    config.recover_all(self.root)
+                self.assertEqual(self.file_snapshot(), before)
+
+    def test_legacy_location_rejects_v3_and_current_paths(self):
+        self.interrupt_sync()
+        files = self.to_legacy()
+        legacy = self.root / config.LEGACY.journal
+        self.put(legacy, {'version': 3, 'files': files, 'untrack': False})
+        before = self.file_snapshot()
+        with self.assertRaisesRegex(config.ConfigError,
+                                    'Invalid recovery journal; inspect .planning/.gsd-cli-journal.json'):
+            config.recover_all(self.root)
+        self.assertEqual(self.file_snapshot(), before)
+        moved = {config.DEFAULT if name == config.LEGACY.default else name: entry for name, entry in files.items()}
+        self.put(legacy, {'version': 2, 'files': moved, 'untrack': False})
+        with self.assertRaisesRegex(config.ConfigError, 'Invalid recovery path'):
+            config.recover_all(self.root)
+
+    def test_initialize_replays_legacy_journal_before_anything_else(self):
+        self.interrupt_sync()
+        files = self.to_legacy()
+        with mock.patch.object(config, 'git_tracked', side_effect=RuntimeError('stop after recovery')), \
+                self.assertRaisesRegex(RuntimeError, 'stop after recovery'):
+            config.initialize(self.root)
+        for name, entry in files.items():
+            self.assertEqual(config.read_bytes(self.root / name), base64.b64decode(entry['after']), name)
+        self.assertFalse((self.root / config.LEGACY.journal).exists())

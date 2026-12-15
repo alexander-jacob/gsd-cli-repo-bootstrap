@@ -43,7 +43,14 @@ POLICY, DEFAULT, STATE, JOURNAL, LOCK = (CURRENT.policy, CURRENT.default, CURREN
                                          CURRENT.journal, CURRENT.lock)
 WORKING = '.planning/config.json'
 MISSING = object()
-TARGETS = (POLICY, DEFAULT, WORKING, STATE, '.gitignore')
+JOURNAL_VERSION = 3
+
+
+def targets(layout: Layout) -> tuple[str, ...]:
+    return (layout.policy, layout.default, WORKING, layout.state, '.gitignore')
+
+
+TARGETS = targets(CURRENT)
 
 
 class ConfigError(ValueError):
@@ -405,11 +412,11 @@ def journal_images(name: str, entry: dict, version: int) -> tuple[bytes | None, 
     return tuple(images)
 
 
-def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool) -> None:
+def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool, layout: Layout = CURRENT) -> None:
     agent_paths = {name for name in entries if is_agent_path(name)}
-    if STATE in entries:
+    if layout.state in entries:
         maps = []
-        for image in entries[STATE]:
+        for image in entries[layout.state]:
             try:
                 state = validate_state(json.loads(image, parse_constant=reject_constant)) if image is not None else {}
             except ValueError as exc:
@@ -417,7 +424,7 @@ def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool) -> Non
             maps.append(state.get('claude_agents', {}))
         previous, desired = maps
     elif agent_paths:
-        previous = desired = (load_state(root) or {}).get('claude_agents', {})
+        previous = desired = (load_state(root, layout) or {}).get('claude_agents', {})
     else:
         return
     # Ownership transitions must be supported by a journal target. Forgetting
@@ -453,26 +460,43 @@ def validate_agent_recovery(root: Path, entries: dict, *, resuming: bool) -> Non
         validate_agent_ignores(root, agent_git(root), final_ignore, desired, current_ignore == final_ignore)
 
 
-def recover(root: Path) -> None:
-    safe_path(root / JOURNAL)
-    if not (root / JOURNAL).exists():
+def recover(root: Path, layout: Layout = CURRENT) -> None:
+    # 3.x wrote versions 1 and 2 at its old journal location; the current
+    # location only ever holds JOURNAL_VERSION.
+    path = root / layout.journal
+    safe_path(path)
+    if not path.exists():
         return
-    journal = read_json(root / JOURNAL)
+    journal = read_json(path)
     files = journal.get('files')
     version = journal.get('version')
-    if (type(version) is not int or version not in (1, 2) or not isinstance(files, dict)
+    accepted = (1, 2) if layout == LEGACY else (JOURNAL_VERSION,)
+    if (type(version) is not int or version not in accepted or not isinstance(files, dict)
             or not files or type(journal.get('untrack')) is not bool):
-        raise ConfigError('Invalid recovery journal; inspect .planning/.gsd-cli-journal.json')
+        raise ConfigError(f'Invalid recovery journal; inspect {layout.journal}')
+    allowed = targets(layout)
     entries = {}
     for name, entry in files.items():
-        if name not in TARGETS and not (version == 2 and is_agent_path(name)):
+        if name not in allowed and not (version >= 2 and is_agent_path(name)):
             raise ConfigError(f'Invalid recovery path: {name}')
         entries[name] = journal_images(name, entry, version)
-    apply_transaction(root, entries, version, journal['untrack'], resuming=True)
+    apply_transaction(root, entries, version, journal['untrack'], resuming=True, layout=layout)
+
+
+def recover_all(root: Path) -> None:
+    """Replay a journal left by gsd-cli 3.x, then one at the current location."""
+    present = [(root / layout.journal).exists() or (root / layout.journal).is_symlink()
+               for layout in (LEGACY, CURRENT)]
+    if all(present):
+        raise ConfigError(f'Two recovery journals: {LEGACY.journal} and {CURRENT.journal}; '
+                          'inspect both before init')
+    recover(root, LEGACY)
+    recover(root, CURRENT)
 
 
 def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
-                      resuming: bool, check_inputs=None) -> None:
+                      resuming: bool, check_inputs=None, layout: Layout = CURRENT) -> None:
+    journal_path = root / layout.journal
     agents = {name for name in entries if is_agent_path(name)}
     index = None
     if agents:
@@ -492,8 +516,8 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
             raise ConfigError(str(exc)) from exc
 
     try:
-        if version == 2:
-            validate_agent_recovery(root, entries, resuming=resuming)
+        if version >= 2:
+            validate_agent_recovery(root, entries, resuming=resuming, layout=layout)
     except AgentError as exc:
         raise ConfigError(str(exc)) from exc
     # Check every target before the first write, including partially replayed
@@ -518,9 +542,9 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
         journal = serialize({'version': version, 'files': files, 'untrack': untrack})
         if check_inputs:
             check_inputs()
-        if (root / JOURNAL).exists():
+        if journal_path.exists():
             raise ConfigError('Pending configuration journal; recover before starting a transaction')
-        atomic_write(root / JOURNAL, journal, before=None)
+        atomic_write(journal_path, journal, before=None)
     for name, before, after in pending:
         if is_agent_path(name):
             check_agent_path(root / name)
@@ -549,8 +573,8 @@ def apply_transaction(root: Path, entries: dict, version: int, untrack: bool, *,
         for parent in sorted(parents, key=lambda path: len(path.parts), reverse=True):
             if parent.is_dir():
                 fsync_directory(parent)
-    (root / JOURNAL).unlink()
-    fsync_directory((root / JOURNAL).parent)
+    journal_path.unlink()
+    fsync_directory(journal_path.parent)
 
 
 def transaction(root: Path, contents: dict, untrack=False, *, check_inputs=None) -> None:
@@ -574,7 +598,7 @@ def transaction(root: Path, contents: dict, untrack=False, *, check_inputs=None)
     if not entries:
         # An index-only recovery still records the shared default precondition.
         entries[DEFAULT] = (read_bytes(root / DEFAULT),) * 2
-    apply_transaction(root, entries, 2, untrack, resuming=False, check_inputs=check_inputs)
+    apply_transaction(root, entries, JOURNAL_VERSION, untrack, resuming=False, check_inputs=check_inputs)
 
 
 def prepare(default: dict, working: dict | None, state: dict | None,
@@ -949,7 +973,7 @@ def initialize(root: Path) -> None:
     if not (root / '.planning').is_dir():
         raise ConfigError('Initialize GSD first: .planning directory is missing')
     with locked(root):
-        recover(root)
+        recover_all(root)
         if git_tracked(root):
             check_staged(root)
         working = read_json(root / WORKING) if (root / WORKING).exists() else {}
