@@ -31,6 +31,10 @@ appropriate, and retain an empty Unreleased section for subsequent changes.
 
 ## Unreleased
 
+### Fixed
+
+- `gsd-cli tui` without the `tui` extra told users to run `pipx install 'gsd-workflow-cli[tui]'`, which fails because gsd-cli is not on PyPI. It now names the release wheel of the installed version, or the checkout when gsd-cli runs from source.
+
 ## [3.2.0](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/tag/v3.2.0) — 2026-12-15
 
 ### Added

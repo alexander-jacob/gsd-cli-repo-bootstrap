@@ -109,8 +109,25 @@ class GsdCliTestCase(GsdCliFixture):
         env = {**self.env, "PYTHONPATH": os.pathsep.join(filter(None, [str(blocked), self.env.get("PYTHONPATH")]))}
         result = self.run_launcher("tui", env=env)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("gsd-cli tui needs the tui extra: pipx install 'gsd-workflow-cli[tui]' "
-                      "(or pip install 'gsd-workflow-cli[tui]')", result.stderr)
+        self.assertIn("gsd-cli tui needs the tui extra", result.stderr)
+        self.assertIn("pipx install --force", result.stderr)
+        self.assertNotIn("pipx install 'gsd-workflow-cli[tui]'", result.stderr)
+
+    def test_tui_extra_message_names_the_release_wheel(self):
+        from gsd_cli.cli import tui_extra_message
+        url = ("https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/download/"
+               "v3.2.0/gsd_workflow_cli-3.2.0-py3-none-any.whl")
+        self.assertEqual(
+            tui_extra_message('3.2.0'),
+            "gsd-cli tui needs the tui extra. gsd-cli is not on PyPI; reinstall it from its release wheel: "
+            f"pipx install --force 'gsd-workflow-cli[tui] @ {url}' "
+            "(or, in a gsd-cli checkout: pipx install --force '.[tui]')")
+
+    def test_tui_extra_message_without_installed_version_points_to_checkout(self):
+        from gsd_cli.cli import tui_extra_message
+        self.assertEqual(
+            tui_extra_message('unknown'),
+            "gsd-cli tui needs the tui extra. In the gsd-cli checkout run: pipx install --force '.[tui]'")
 
     @unittest.skipUnless(importlib.util.find_spec("textual"), "tui extra not installed")
     def test_tui_does_not_mask_other_import_errors(self):

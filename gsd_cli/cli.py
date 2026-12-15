@@ -173,8 +173,17 @@ def sessions_command(args):
     sessions.sessions_command(root, list(args))
 
 
-TUI_EXTRA_MISSING = ("gsd-cli tui needs the tui extra: pipx install 'gsd-workflow-cli[tui]' "
-                     "(or pip install 'gsd-workflow-cli[tui]')")
+RELEASES = 'https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/releases/download'
+
+
+def tui_extra_message(version: str) -> str:
+    """How to add the tui extra; gsd-cli is not on PyPI, so name the release wheel of this version."""
+    checkout = "pipx install --force '.[tui]'"
+    if version == 'unknown':
+        return f"gsd-cli tui needs the tui extra. In the gsd-cli checkout run: {checkout}"
+    wheel = f'{RELEASES}/v{version}/gsd_workflow_cli-{version}-py3-none-any.whl'
+    return ("gsd-cli tui needs the tui extra. gsd-cli is not on PyPI; reinstall it from its release wheel: "
+            f"pipx install --force 'gsd-workflow-cli[tui] @ {wheel}' (or, in a gsd-cli checkout: {checkout})")
 
 
 @cli.command('tui')
@@ -187,7 +196,7 @@ def tui_command(phase):
     except ImportError as exc:
         if not tui_extra_missing(exc):
             raise
-        raise click.ClickException(TUI_EXTRA_MISSING) from exc
+        raise click.ClickException(tui_extra_message(package_version())) from exc
     tui.run_tui(root, phase)
 
 
