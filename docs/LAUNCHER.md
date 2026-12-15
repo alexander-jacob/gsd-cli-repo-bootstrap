@@ -96,7 +96,7 @@ On failure, update or repair the **reported installation** through GSD's update 
 
 ## Initialization and migration
 
-Run `gsd-cli init` inside an existing GSD project or a descendant. A `.planning/` directory without any config file is enough, for example right after `gsd-map-codebase`; the nearest one wins, but a bare `.planning/` above the Git repository root or in your home directory is ignored. Init does not create `.planning/`, a GSD roadmap or requirements. Other commands still require `.planning/config.json` or `config.default.json`.
+Run `gsd-cli init` inside an existing GSD project or a descendant. A `.planning/` directory without any config file is enough, for example right after `gsd-map-codebase`; the nearest one wins, but a bare `.planning/` above the Git repository root or in your home directory is ignored. Init does not create `.planning/`, a GSD roadmap or requirements. Other commands still require `.planning/config.json`, `.gsd-cli/policy.json` or `.gsd-cli/config.default.json`; a project that only has the 3.x files gets a message to run `gsd-cli init`.
 
 Initialization seeds a missing policy from the packaged version-two starter and validates an existing policy. Convert a version-one project policy manually before initialization or launch. [Migration walkthrough](https://github.com/alexander-jacob/gsd-cli-repo-bootstrap/blob/main/MIGRATION.md#convert-a-version-one-project-policy)
 
